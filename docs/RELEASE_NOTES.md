@@ -2,6 +2,7 @@
 
 - Age, members and other amounts get Full table, Summary and Ranges even when a few answers have labels
 - Codes like -99 "Don't know" are left out of means and ranges
+- Excel export writes number codes (1, 2, 3) as numbers and always opens at 100% zoom
 
 Download `QuantAnalyst-Setup-0.5.3.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
 

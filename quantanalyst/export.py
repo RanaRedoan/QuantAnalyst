@@ -21,6 +21,20 @@ STRONG = Side(style="thin", color="57534E")
 PCT_NAMES = {"c": "Column %", "r": "Row %", "t": "Total %"}
 
 
+_NUMBER = __import__("re").compile(r"-?\d{1,15}(\.\d+)?")
+
+
+def _label_value(text):
+    """Category labels that are plain numbers (codes 1, 2, 3 without value labels) are written as numbers,
+    so Excel doesn't flag them as "number stored as text"."""
+    if isinstance(text, str) and _NUMBER.fullmatch(text.strip()):
+        s = text.strip()
+        v = float(s) if "." in s else int(s)
+        if str(v) == s:  # keeps "007" or "1.50" as written
+            return v
+    return text
+
+
 def write(target, tables: list[dict], display: str = "both", pct: str = "c",
           layout: str = "sheets", dataset_name: str = "", decimals: int = 1):
     """target: a path or a binary file object. display: both | n | pct. pct: c | r | t.
@@ -127,7 +141,7 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
         col = 2
         for cell in cells[1:]:
             span = cell["span"] * per_leaf
-            c = ws.cell(row, col, cell["text"])
+            c = ws.cell(row, col, _label_value(cell["text"]))
             c.font = Font(bold=True, color=INK if not cell.get("var") else ACCENT)
             c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             if span > 1:
@@ -158,9 +172,10 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     # body
     for r in t["rows"]:
         is_total = r["type"] == "total"
-        label = ws.cell(row, 1, r["label"])
+        label = ws.cell(row, 1, _label_value(r["label"]))
         label.font = Font(bold=is_total, color=MUTED if r["type"] == "missing" else INK,
                           italic=r["type"] == "missing")
+        label.alignment = Alignment(horizontal="left")
         col = 2
         for cell in r["cells"]:
             if counts:
@@ -241,7 +256,7 @@ def add_chart(ws, spec: dict, top: int, left: int) -> int:
     for k, sr in enumerate(series, start=1):
         ws.cell(top + 1, data_col + k, sr["name"]).font = Font(color=MUTED, size=9)
     for i, cat in enumerate(cats, start=2):
-        ws.cell(top + i, data_col, cat).font = Font(color=MUTED, size=9)
+        ws.cell(top + i, data_col, _label_value(cat)).font = Font(color=MUTED, size=9)
         for k, sr in enumerate(series, start=1):
             v = sr["values"][i - 2]
             c = ws.cell(top + i, data_col + k, None if v is None else round(float(v), 4))
@@ -314,6 +329,7 @@ def _print_setup(ws):
     ws.page_setup.fitToHeight = 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.sheet_view.showGridLines = False
+    ws.sheet_view.zoomScale = 100  # every export opens at the same, readable size
 
 
 def _fit_columns(ws):

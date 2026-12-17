@@ -270,3 +270,20 @@ def test_age_with_labelled_special_codes_is_an_amount():
     assert ds.var("district").amounts and ds.var("district").kind == "categorical"  # switch offered, table by default
     ds.set_view("age", "table")
     assert tables.build(ds, ["age"], [], False)[0]["kind"] == "frequency"
+
+
+def test_export_writes_number_codes_as_numbers(tmp_path):
+    import openpyxl
+    from quantanalyst.export import _label_value
+
+    assert _label_value("2") == 2 and _label_value("-99") == -99 and _label_value("1.5") == 1.5
+    assert _label_value("007") == "007" and _label_value("1.50") == "1.50" and _label_value("Male") == "Male"
+    df = pd.DataFrame({"visit": [1] * 8 + [2] * 3 + [3], "zone": [1, 2] * 6})
+    ds = Dataset(df, "t")
+    ts = tables.build(ds, ["visit"], ["zone"], False)
+    path = tmp_path / "out.xlsx"
+    export.write(str(path), ts, layout="single")
+    ws = openpyxl.load_workbook(path)["Tables"]
+    stub = [ws.cell(r, 1).value for r in range(1, ws.max_row + 1)]
+    assert 1 in stub and 2 in stub and 3 in stub and "1" not in stub
+    assert ws.sheet_view.zoomScale == 100
