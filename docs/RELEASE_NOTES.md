@@ -1,3 +1,10 @@
+## QuantAnalyst 0.7.1
+
+- Nested columns show only combinations that exist (an upazila only under its own district), so no empty columns
+- Multiple response charts by nested columns now show each column; when there are too many, the chart says it shows the total
+
+Download `QuantAnalyst-Setup-0.7.1.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 0.7.0
 
 - Regression (Statistics › Regression): linear for numbers, logistic for yes/no, with a plain-English reading

@@ -116,10 +116,15 @@ def _leaves(ds: Dataset, cols: list[str], nested: bool):
     cats = {c: ds.categories(c) for c in cols}
     if nested:
         groups.append({"title": " › ".join(ds.var(c).title for c in cols), "vars": cols})
-        combos = itertools.product(*[range(len(cats[c])) for c in cols])
-        count = math.prod(len(cats[c]) for c in cols)
-        if count > MAX_COLUMNS:
-            raise DataError(f"Nesting these variables makes {count:,} columns. "
+        # only the combinations that occur in the data (an upazila under its own district, not under every
+        # district), in category order
+        stacked = np.column_stack([codes[c] for c in cols])
+        seen = stacked[(stacked >= 0).all(axis=1)]
+        combos = [tuple(int(x) for x in row) for row in np.unique(seen, axis=0)] if len(seen) else []
+        if not combos:
+            raise DataError("No one has answers to all of these column variables together.")
+        if len(combos) > MAX_COLUMNS:
+            raise DataError(f"Nesting these variables makes {len(combos):,} columns. "
                             "Use fewer variables or put them side by side.")
         for combo in combos:
             mask = np.ones(n, dtype=bool)
