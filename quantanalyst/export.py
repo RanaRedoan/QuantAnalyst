@@ -155,7 +155,7 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     if not t.get("col_vars"):
         if last_col > 2:
             ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=last_col)
-        c = ws.cell(row, 2, "Total")
+        c = ws.cell(row, 2, t.get("banner", "Total"))
         c.font = Font(bold=True, color=INK)
         c.alignment = Alignment(horizontal="center", vertical="center")
         row += 1
@@ -200,12 +200,17 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
         ws.cell(row - 1, c).border = Border(bottom=STRONG)
 
     # body
+    differs = set()
+    if t.get("export_tests", True):
+        for res in t.get("test_results") or []:
+            if res.get("test") == "mr_chi2":
+                differs |= {o["label"] for o in res["options"] if o["significant"]}
     for r in t["rows"]:
         is_total = r["type"] == "total"
-        label = ws.cell(row, 1, _label_value(r["label"]))
-        label.font = Font(bold=is_total, color=MUTED if r["type"] == "missing" else INK,
+        label = ws.cell(row, 1, _label_value(r["label"]) if r["label"] not in differs else r["label"] + " *")
+        label.font = Font(bold=is_total or r["type"] == "group", color=MUTED if r["type"] in ("missing", "const") else INK,
                           italic=r["type"] == "missing")
-        label.alignment = Alignment(horizontal="left")
+        label.alignment = Alignment(horizontal="left", indent=2 if r.get("indent") else 0)
         col = 2
         for cell in r["cells"]:
             if counts:
@@ -224,7 +229,7 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
                 v = cell.get("value")
                 c = ws.cell(row, col, v)
                 c.number_format = _stat_format(r, t, col - 2, v, decimals)
-                c.font = Font(bold=is_total, color=INK)
+                c.font = Font(bold=is_total or (r.get("sig") and col - 2 == len(r["cells"]) - 1), color=INK)
                 col += 1
         if is_total:
             for c in range(1, last_col + 1):
@@ -242,6 +247,9 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     span = last_col if beside else 0
     for note in t.get("notes", []):
         _text(ws, row, note, Font(color=MUTED, italic=True, size=9), span)
+        row += 1
+    for w in t.get("warnings", []) if t.get("kind") == "regression" else []:
+        _text(ws, row, f"Note: {w}", Font(color="B45309", italic=True, size=9), span)
         row += 1
     row = _reading_and_tests(ws, t, row, span)
     if beside:
@@ -268,6 +276,8 @@ def _reading_and_tests(ws, t: dict, row: int, span: int = 0) -> int:
         row += 1
         _text(ws, row, test_line(res), Font(color=MUTED), span)
         row += 1
+        if res.get("options"):
+            row = _option_tests(ws, res, row)
         for s in res.get("interpretation", []):
             _text(ws, row, f"• {s}", Font(color=INK), span)
             row += 1
@@ -275,6 +285,38 @@ def _reading_and_tests(ws, t: dict, row: int, span: int = 0) -> int:
             _text(ws, row, f"Note: {w}", Font(color="B45309", italic=True, size=9), span)
             row += 1
     return row
+
+
+def _option_tests(ws, res: dict, row: int) -> int:
+    """The per-option results of a multiple response test as a small table: share in each group, χ², adjusted p."""
+    heads = ["Option"] + list(res["groups"]) + ["χ²", "Adjusted p"]
+    for k, text in enumerate(heads, start=1):
+        c = ws.cell(row, k, text)
+        c.font = Font(bold=True, color=MUTED, size=9)
+        c.alignment = Alignment(horizontal="left" if k == 1 else "right")
+        c.border = Border(bottom=THIN)
+    row += 1
+    for o in res["options"]:
+        star = " *" if o["significant"] else ""
+        ws.cell(row, 1, o["label"] + star).font = Font(color=INK, size=9, bold=o["significant"])
+        for k, v in enumerate(o["pct"], start=2):
+            c = ws.cell(row, k, None if v is None else round(v / 100, 6))
+            c.number_format, c.font = "0.0%", Font(color=INK, size=9)
+        k = len(o["pct"]) + 2
+        c = ws.cell(row, k, o["statistic"] if o["statistic"] is not None else ("Fisher" if o["method"] == "fisher" else "–"))
+        c.number_format, c.font, c.alignment = "0.00", Font(color=INK, size=9), Alignment(horizontal="right")
+        if o["p_adj"] is None:
+            c = ws.cell(row, k + 1, o.get("note", "–"))
+            c.font = Font(color=MUTED, size=9, italic=True)
+        else:
+            c = ws.cell(row, k + 1, "< 0.001" if o["p_adj"] < 0.001 else round(o["p_adj"], 3))
+            c.number_format, c.font = "0.000", Font(color=INK, size=9, bold=o["significant"])
+        c.alignment = Alignment(horizontal="right")
+        row += 1
+    ws.cell(row, 1, f"* Differs between the groups (adjusted p below {res.get('alpha', 0.05)}). "
+                    "Fisher's exact test is used where few people chose an option.").font = Font(color=MUTED, size=9,
+                                                                                              italic=True)
+    return row + 1
 
 
 def _text(ws, row: int, text: str, font: Font, span: int = 0):
@@ -535,6 +577,9 @@ def add_chart(ws, spec: dict, top: int, left: int, kind: str | None = None, fit_
 
 
 def test_line(res: dict) -> str:
+    if res.get("test") == "mr_chi2":
+        return (f"{res['n_tested']} options tested   ·   {res['n_sig']} differ   ·   "
+                f"smallest adjusted {pval(res.get('p'))}   ·   N = {res.get('n', '')}")
     parts = []
     if res.get("statistic") is not None and res.get("statistic_label"):
         parts.append(f"{res['statistic_label']} = {res['statistic']:.3f}")
@@ -560,6 +605,10 @@ def _stat_format(row: dict, t: dict, j: int, v, decimals: int = 1) -> str:
         return "0.000"
     if key == "pct":  # same decimals as the % in frequency tables
         return ("0." + "0" * decimals if decimals else "0") + '"%"'
+    if key == "p":
+        return '[<0.001]"< 0.001";0.000'
+    if key in ("b", "or"):
+        return "#,##0.000"
     return "#,##0.00"
 
 

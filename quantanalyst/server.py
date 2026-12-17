@@ -14,7 +14,7 @@ from pathlib import Path
 from flask import Flask, jsonify, request, send_file, send_from_directory
 from flask.json.provider import DefaultJSONProvider
 
-from . import APP_NAME, __version__, export, project, stats, tables
+from . import APP_NAME, __version__, export, project, regression, stats, tables
 from .data import EXTENSIONS, FORMATS, KIND_NAMES, DataError, Dataset, excel_sheets, load
 from .sample import sample_dataset
 
@@ -328,6 +328,17 @@ def create_app(state: State | None = None) -> Flask:
     def run_test():
         body = request.get_json(force=True) or {}
         return jsonify(result=stats.run(ds(), body.get("test", ""), body.get("row", ""), body.get("col")))
+
+    @app.post("/api/regression/outcome")
+    def regression_outcome():
+        body = request.get_json(force=True) or {}
+        return jsonify(regression.outcome_info(ds(), body.get("name", "")))
+
+    @app.post("/api/regression")
+    def run_regression():
+        body = request.get_json(force=True) or {}
+        return jsonify(result=regression.fit(ds(), body.get("outcome", ""), body.get("predictors") or [],
+                                             event=body.get("event"), references=body.get("references") or {}))
 
     @app.post("/api/export")
     def do_export():

@@ -1,3 +1,12 @@
+## QuantAnalyst 0.7.0
+
+- Regression (Statistics › Regression): linear for numbers, logistic for yes/no, with a plain-English reading
+- Multiple response tests: Cochran's Q, a chi-square test for each option by group, and number of answers chosen
+- Options that differ between groups are marked * in the table and in Excel
+- Regression results export to Excel and are saved in projects
+
+Download `QuantAnalyst-Setup-0.7.0.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 0.6.2
 
 - Charts are sized to their table and line up with its top, in the app and in Excel

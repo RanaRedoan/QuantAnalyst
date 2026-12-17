@@ -285,7 +285,8 @@ def mr_table(ds: Dataset, name: str, cols: list[str], nested: bool) -> dict:
         notes.append(f"Weighted by {ds.var(ds.weight).title}.")
     base_result = {
         "kind": "mr", "title": st_["title"], "row_var": name, "col_vars": cols, "nested": nested,
-        "stub": "Answer", "weighted": bool(ds.weight), "tests": [], "n_valid": _num(n_valid),
+        "stub": "Answer", "weighted": bool(ds.weight), "tests": stats.suggest_mr(ds, name, cols),
+        "n_valid": _num(n_valid),
         "n_missing": _num(n_missing),
     }
 

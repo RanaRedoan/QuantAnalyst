@@ -23,7 +23,37 @@ TESTS = {
     "mannwhitney": "Mann-Whitney U test",
     "kruskal": "Kruskal-Wallis test",
     "correlation": "Correlation test (Pearson and Spearman)",
+    "cochran": "Cochran's Q test",
+    "mr_chi2": "Chi-square test for each option",
 }
+
+
+def suggest_mr(ds: Dataset, name: str, cols: list[str]) -> list[dict]:
+    """Tests for a multiple response question: are the options equally popular (alone), and do the groups
+    of a column variable choose them differently (one test per option) or choose more of them."""
+    out = []
+
+    def add(test, col, why, primary=True):
+        out.append({"test": test, "name": TESTS[test], "row": name, "col": col, "why": why, "primary": primary})
+
+    if not cols:
+        add("cochran", None, "Checks whether all options are chosen equally often.", primary=False)
+        return out
+    labels, chosen = ds.mr_matrix(name)
+    valid = chosen.any(axis=1)
+    from .tables import category_index
+
+    for c in cols:
+        if ds.var(c).kind == "numeric":
+            continue
+        ct = ds.var(c).title
+        k = len(np.unique(category_index(ds, c)[valid & (category_index(ds, c) >= 0)]))
+        if k < 2:
+            continue
+        add("mr_chi2", c, f"Checks option by option whether the groups of {ct} choose it equally often.")
+        add("ttest" if k == 2 else "anova", c, f"Compares how many answers people chose across the groups of {ct}.",
+            primary=False)
+    return out
 
 
 def suggest(ds: Dataset, row: str, cols: list[str], nested: bool = False) -> list[dict]:
@@ -72,21 +102,17 @@ def _groups_with_data(ds: Dataset, num: str, grp: str) -> int:
 def run(ds: Dataset, test: str, row: str, col: str | None) -> dict:
     if test not in TESTS:
         raise DataError("Unknown test.")
-    rv = ds.var(row)
     cv = ds.var(col) if col else None
-    if test == "gof":
-        res = _gof(ds, row)
-    elif test in ("chi2", "fisher"):
-        res = _chi2(ds, row, col, force_fisher=test == "fisher")
-    elif test == "correlation":
-        res = _correlation(ds, row, col)
+    if ds.is_mr(row):
+        res = _mr_test(ds, test, row, col)
+        row_title = ds.title_of(row)
     else:
-        num, grp = (row, col) if rv.kind == "numeric" else (col, row)
-        res = _groups(ds, test, num, grp)
+        res = _one_test(ds, test, row, col)
+        row_title = ds.var(row).title
     res.setdefault("test", test)
     res.setdefault("name", TESTS[res["test"]])
     res["row"], res["col"] = row, col
-    res["row_title"] = rv.title
+    res["row_title"] = row_title
     res["col_title"] = cv.title if cv else None
     res["significant"] = res.get("p") is not None and res["p"] < ALPHA
     res["alpha"] = ALPHA
@@ -95,6 +121,118 @@ def run(ds: Dataset, test: str, row: str, col: str | None) -> dict:
             "Tests use the unweighted data, as most simple tests assume one row per person.")
     res["interpretation"] = interpret.test(res)
     return res
+
+
+def _one_test(ds: Dataset, test: str, row: str, col: str | None) -> dict:
+    rv = ds.var(row)
+    if test == "gof":
+        res = _gof(ds, row)
+    elif test in ("chi2", "fisher"):
+        res = _chi2(ds, row, col, force_fisher=test == "fisher")
+    elif test == "correlation":
+        res = _correlation(ds, row, col)
+    elif test in ("ttest", "anova", "mannwhitney", "kruskal"):
+        num, grp = (row, col) if rv.kind == "numeric" else (col, row)
+        res = _groups(ds, test, num, grp)
+    else:
+        raise DataError("This test is for multiple response questions.")
+    return res
+
+
+# ---- multiple response -------------------------------------------------------------------
+def holm(ps: list[float]) -> list[float]:
+    """Holm-adjusted p-values: testing many options at once without letting chance findings pile up."""
+    m = len(ps)
+    order = sorted(range(m), key=lambda i: ps[i])
+    adj, running = [0.0] * m, 0.0
+    for rank, i in enumerate(order):
+        running = max(running, min(1.0, (m - rank) * ps[i]))
+        adj[i] = running
+    return adj
+
+
+def _mr_test(ds: Dataset, test: str, name: str, col: str | None) -> dict:
+    from .tables import category_index
+
+    labels, chosen = ds.mr_matrix(name)
+    valid = chosen.any(axis=1)
+    if test == "cochran":
+        return _cochran(labels, chosen[valid])
+    if not col:
+        raise DataError("Put a variable in Columns to compare groups.")
+    if ds.var(col).kind == "numeric":
+        raise DataError("The groups must be categories, not numbers.")
+    g = category_index(ds, col)
+    ok = valid & (g >= 0)
+    if test == "mr_chi2":
+        return _mr_chi2(labels, chosen[ok], g[ok], ds.categories(col))
+    if test in ("ttest", "anova", "mannwhitney", "kruskal"):
+        count = chosen.sum(axis=1).astype(float)
+        return _groups_arrays(test, count[ok], g[ok], ds.categories(col), "Number of answers chosen",
+                              ds.var(col).title)
+    raise DataError("This test does not fit a multiple response question.")
+
+
+def _cochran(labels: list[str], x: np.ndarray) -> dict:
+    """Cochran's Q: among people who answered, are all options chosen equally often?"""
+    n, k = x.shape
+    if k < 2 or n < 2:
+        raise DataError("The test needs at least two options and two people who answered.")
+    x = x.astype(float)
+    c, r = x.sum(axis=0), x.sum(axis=1)
+    total = x.sum()
+    denom = k * total - (r ** 2).sum()
+    if denom <= 0:
+        raise DataError("Everyone chose the same options, so there is nothing to compare.")
+    q = float((k - 1) * (k * (c ** 2).sum() - total ** 2) / denom)
+    p = float(st.chi2.sf(q, k - 1))
+    order = np.argsort(-c)
+    return {"test": "cochran", "statistic": q, "statistic_label": "Q", "df": k - 1, "p": p, "n": int(n),
+            "top": labels[int(order[0])], "bottom": labels[int(order[-1])], "warnings": []}
+
+
+def _mr_chi2(labels: list[str], x: np.ndarray, g: np.ndarray, cats: list) -> dict:
+    """One chi-square test per option (chose it or not × the groups), with Holm-adjusted p-values."""
+    present = [i for i in range(len(cats)) if (g == i).any()]
+    if len(present) < 2:
+        raise DataError("The test needs at least two groups with answers.")
+    names = [cats[i][1] for i in present]
+    sizes = np.array([(g == i).sum() for i in present], dtype=float)
+    options, tested, unreliable = [], [], []
+    for j, label in enumerate(labels):
+        yes = np.array([(x[:, j] & (g == i)).sum() for i in present], dtype=float)
+        table = np.vstack([yes, sizes - yes])
+        shares = [float(100 * a / b) if b else None for a, b in zip(yes, sizes)]
+        o = {"label": label, "pct": shares, "statistic": None, "df": None, "p": None, "p_adj": None,
+             "method": None, "significant": False}
+        if yes.sum() == 0 or (sizes - yes).sum() == 0:
+            o["note"] = "nobody chose it" if yes.sum() == 0 else "everyone chose it"
+            options.append(o)
+            continue
+        expected = st.contingency.expected_freq(table)
+        if table.shape == (2, 2) and (expected < 5).any():
+            o["p"], o["method"] = float(st.fisher_exact(table)[1]), "fisher"
+        else:
+            chi2, p, dof, _ = st.chi2_contingency(table, correction=False)
+            o.update(statistic=float(chi2), df=int(dof), p=float(p), method="chi2")
+            if (expected < 5).mean() > 0.2:
+                unreliable.append(label)
+        hi, lo = int(np.nanargmax(shares)), int(np.nanargmin(shares))
+        o["high"], o["low"] = names[hi], names[lo]
+        options.append(o)
+        tested.append(o)
+    if not tested:
+        raise DataError("No option has both people who chose it and people who didn't.")
+    for o, padj in zip(tested, holm([o["p"] for o in tested])):
+        o["p_adj"] = padj
+        o["significant"] = padj < ALPHA
+    warnings = []
+    if unreliable:
+        warnings.append("Few people chose " + ", ".join(f"“{u}”" for u in unreliable[:3]) +
+                        (" and others" if len(unreliable) > 3 else "") + ", so those results may be unreliable.")
+    return {"test": "mr_chi2", "statistic": None, "statistic_label": None, "df": None,
+            "p": float(min(o["p_adj"] for o in tested)), "n": int(len(g)), "options": options, "groups": names,
+            "n_tested": len(tested), "n_sig": sum(o["significant"] for o in tested), "warnings": warnings}
 
 
 # ---- category tests ----------------------------------------------------------------------
@@ -161,9 +299,11 @@ def _gof(ds: Dataset, row: str) -> dict:
 def _groups(ds: Dataset, test: str, num: str, grp: str) -> dict:
     from .tables import category_index
 
-    x = ds.numbers(num).to_numpy()
-    g = category_index(ds, grp)
-    cats = ds.categories(grp)
+    return _groups_arrays(test, ds.numbers(num).to_numpy(), category_index(ds, grp), ds.categories(grp),
+                          ds.var(num).title, ds.var(grp).title)
+
+
+def _groups_arrays(test: str, x: np.ndarray, g: np.ndarray, cats: list, num_title: str, grp_title: str) -> dict:
     ok = ~np.isnan(x) & (g >= 0)
     samples, names = [], []
     for i, (_, label) in enumerate(cats):
@@ -216,8 +356,7 @@ def _groups(ds: Dataset, test: str, num: str, grp: str) -> dict:
         res = {"statistic": float(h), "statistic_label": "H", "df": len(samples) - 1, "p": float(p),
                "effect": eps, "effect_label": "Epsilon squared (ε²)", "effect_words": _words_eta(eps)}
     res.update({"test": test, "n": int(sum(len(s) for s in samples)), "groups": groups,
-                "numeric_title": ds.var(num).title, "group_title": ds.var(grp).title,
-                "warnings": warnings})
+                "numeric_title": num_title, "group_title": grp_title, "warnings": warnings})
     return res
 
 
