@@ -1660,7 +1660,8 @@ function wireCards(area) {
 
 // ---------------------------------------------------------------- numeric variables: full table, summary or ranges
 // stored as numbers, and the numbers mean amounts (not codes such as 1 = Male)
-const numberLike = (v) => v.numeric_storage && !v.binary && v.kind !== "text" && v.kind !== "date" && (v.kind === "numeric" || !v.has_value_labels);
+// (the engine decides: no value labels, or only a few labelled special answers such as -99 "Don't know")
+const numberLike = (v) => v.numeric_storage && !v.binary && v.kind !== "text" && v.kind !== "date" && (v.kind === "numeric" || v.amounts);
 
 async function setVarView(name, body) {
   try {

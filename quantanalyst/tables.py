@@ -362,6 +362,16 @@ def weighted_quantile(x: np.ndarray, w: np.ndarray, q: float) -> float:
     return float(np.interp(q * w.sum(), cum, x))
 
 
+def special_codes_note(ds: Dataset, name: str) -> str:
+    """Codes such as -99 "Don't know" in an amount are not numbers: say that they were left out."""
+    v = ds.var(name)
+    if not v.special_codes:
+        return ""
+    raw = pd.to_numeric(ds.df[name], errors="coerce")
+    found = [f"{k} “{lab}”" for k, lab in v.special_codes.items() if (raw == float(k)).any()]
+    return f"Answers coded {', '.join(found)} are not amounts, so they are left out." if found else ""
+
+
 def summary(ds: Dataset, row: str, cols: list[str], nested: bool) -> dict:
     rv = ds.var(row)
     x = ds.numbers(row).to_numpy()
@@ -370,10 +380,13 @@ def summary(ds: Dataset, row: str, cols: list[str], nested: bool) -> dict:
     described = [describe(x[mask], w[mask]) for _, _, mask in leaves]
     out_rows = [{"label": label, "type": "stat", "stat": key,
                  "cells": [{"value": d[key]} for d in described]} for label, key in STATS]
-    n_missing = int(np.isnan(x).sum())
+    n_missing = int(pd.to_numeric(ds.df[row], errors="coerce").isna().sum())
     notes = []
     if n_missing:
         notes.append(f"{n_missing:,} missing value{'s' if n_missing != 1 else ''} left out.")
+    special = special_codes_note(ds, row)
+    if special:
+        notes.append(special)
     if ds.weight:
         notes.append(f"Weighted by {ds.var(ds.weight).title}.")
     result = {

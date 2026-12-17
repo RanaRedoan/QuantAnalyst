@@ -247,3 +247,26 @@ def test_export_table_chart_or_both(sample, tmp_path):
     labels = lambda ws: [c.value for c in ws["A"]]
     assert "Primary" in labels(only_table) and "Primary" in labels(both)
     assert "Primary" not in labels(only_chart)
+
+
+def test_age_with_labelled_special_codes_is_an_amount():
+    from quantanalyst.data import Dataset
+    from quantanalyst import tables
+
+    ages = [20 + i % 60 for i in range(300)]
+    ages[3], ages[7] = -99, -98
+    df = pd.DataFrame({"age": ages, "sex": [1, 2] * 150, "district": [i % 40 + 1 for i in range(300)]})
+    ds = Dataset(df, "t", value_labels={"age": {-99: "Don't know", -98: "Refused"},
+                                        "sex": {1: "Male", 2: "Female"},
+                                        "district": {i: f"D{i}" for i in range(1, 41)}})
+    age = ds.var("age")
+    assert age.kind == "numeric" and age.amounts and set(age.special_codes) == {-99, -98}
+    assert ds.numbers("age").min() == 20  # -99 and -98 are not ages
+    t = tables.build(ds, ["age"], [], False)[0]
+    assert t["kind"] == "summary"
+    assert any("-99 “Don't know”" in n for n in t["notes"])
+    assert not any("missing" in n for n in t["notes"])
+    assert not ds.var("sex").amounts                       # codes, not amounts
+    assert ds.var("district").amounts and ds.var("district").kind == "categorical"  # switch offered, table by default
+    ds.set_view("age", "table")
+    assert tables.build(ds, ["age"], [], False)[0]["kind"] == "frequency"

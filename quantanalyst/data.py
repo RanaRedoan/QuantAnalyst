@@ -54,6 +54,8 @@ class Variable:
     n_unique: int = 0
     counted: object = None  # for yes/no style variables: the value that means "selected"
     code_list: bool = False  # answers look like "1 3 5": can be split into a multiple-response set
+    amounts: bool = False  # numbers that are amounts (age, income …), not codes such as 1 = Male
+    special_codes: dict = field(default_factory=dict)  # labelled codes such as -99 "Don't know", left out of sums
 
     @property
     def title(self) -> str:
@@ -73,6 +75,8 @@ class Variable:
             "binary": self.counted is not None,
             "code_list": self.code_list,
             "dtype": self.dtype,
+            "amounts": self.amounts,
+            "special_codes": [{"value": k, "label": v} for k, v in self.special_codes.items()],
         }
 
 
@@ -95,6 +99,7 @@ class Dataset:
             s = df[col]
             labels = _clean_value_labels(value_labels.get(col) or {}, s)
             kind = detect_kind(s, labels)
+            amounts, special = amount_profile(s, labels, kind)
             self.variables[col] = Variable(
                 name=col,
                 label=str(variable_labels.get(col) or "").strip(),
@@ -107,6 +112,8 @@ class Dataset:
             )
             self.variables[col].counted = counted_value(s, labels)
             self.variables[col].code_list = looks_like_multi_select(s)
+            self.variables[col].amounts = amounts
+            self.variables[col].special_codes = special
         # Multiple response sets are only made when the user asks for one: guessing from names
         # such as Q8_1, Q8_2 groups variables that are not one question.
         self.mr_sets: dict[str, dict] = {}
@@ -393,7 +400,12 @@ class Dataset:
         return s.map(lambda x: np.nan if _is_missing(x) else _label_key(x))
 
     def numbers(self, name: str) -> pd.Series:
-        return pd.to_numeric(self.df[name], errors="coerce").astype(float)
+        """The values as numbers for means, ranges and tests. Codes such as -99 "Don't know" are left out."""
+        x = pd.to_numeric(self.df[name], errors="coerce").astype(float)
+        v = self.variables.get(name)
+        if v is not None and v.special_codes:
+            x = x.mask(x.isin([float(k) for k in v.special_codes]))
+        return x
 
 
 # ---- reading files -----------------------------------------------------------------------
@@ -516,10 +528,48 @@ def is_numeric(s: pd.Series) -> bool:
     return pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s)
 
 
+SPECIAL_CODE = re.compile(r"-\d+(\.0+)?|9*9[6-9](\.0+)?")  # -99, -88, 97, 98, 99, 999, 9999 …
+
+
+def _labelled_split(s: pd.Series, value_labels: dict) -> tuple[list, list]:
+    """The distinct numbers in a numeric variable, split into those with a value label and those without."""
+    uniq = pd.unique(pd.to_numeric(s, errors="coerce").dropna())
+    keys = {_label_key(k) for k in value_labels}
+    labelled = [u for u in uniq if _label_key(u) in keys]
+    return labelled, [u for u in uniq if _label_key(u) not in keys]
+
+
+def amount_profile(s: pd.Series, value_labels: dict, kind: str) -> tuple[bool, dict]:
+    """Is this numeric variable an amount (age, members, income) rather than codes?
+
+    Stata and SPSS files often label only a few special answers of an amount, such as -99 "Don't know".
+    Such a variable is still an amount. Its labelled special codes are left out of means and ranges.
+    """
+    if kind in ("text", "date") or not is_numeric(s) or pd.api.types.is_bool_dtype(s):
+        return False, {}
+    n_values = pd.unique(s.dropna()).size
+    if not value_labels:
+        return n_values > 2, {}
+    labelled, unlabelled = _labelled_split(s, value_labels)
+    if len(unlabelled) < 5 or len(unlabelled) <= len(labelled):
+        # labels on most values: codes, unless there are so many values that a summary still makes sense
+        return n_values > MAX_CODES_AS_CATEGORIES, {}
+    special = {}
+    for k, label in value_labels.items():
+        if isinstance(k, (int, float)) and not isinstance(k, bool) and SPECIAL_CODE.fullmatch(format_value(k)):
+            special[k] = label
+    return True, special
+
+
 def detect_kind(s: pd.Series, value_labels: dict) -> str:
     if pd.api.types.is_datetime64_any_dtype(s):
         return "date"
-    if value_labels or pd.api.types.is_bool_dtype(s):
+    if pd.api.types.is_bool_dtype(s):
+        return "categorical"
+    if value_labels:
+        # an amount with a few labelled answers (e.g. age with -99 "Don't know") is still a number
+        if is_numeric(s) and len(_labelled_split(s, value_labels)[1]) > MAX_CODES_AS_CATEGORIES:
+            return "numeric"
         return "categorical"
     nonmissing = s.dropna()
     if is_numeric(s):
