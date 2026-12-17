@@ -1,3 +1,10 @@
+## QuantAnalyst 0.6.1
+
+- Multiple response: pick the question's own variable (e.g. b2 for b2_1, b2_2); it is suggested for you
+- Empty "Other, specify" answers no longer count as a chosen option
+
+Download `QuantAnalyst-Setup-0.6.1.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 0.6.0
 
 - Total column comes last in crosstabs

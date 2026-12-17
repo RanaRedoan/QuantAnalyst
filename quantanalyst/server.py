@@ -266,7 +266,8 @@ def create_app(state: State | None = None) -> Flask:
             if (body.get("title") or "").strip():
                 d.mr_sets[name]["title"] = body["title"].strip()
         else:
-            name = d.add_mr_set(body.get("members") or [], title=(body.get("title") or "").strip())
+            name = d.add_mr_set(body.get("members") or [], title=(body.get("title") or "").strip(),
+                                parent=(body.get("parent") or "").strip())
         return jsonify(dataset=d.info(), name=name)
 
     @app.post("/api/mrset/<path:name>/delete")

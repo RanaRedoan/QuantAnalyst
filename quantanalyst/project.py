@@ -29,7 +29,7 @@ def dumps(ds: Dataset, ui: dict) -> str:
         "weight": ds.weight,
         "mr_sets": [
             {"kind": st["kind"], "title": st["title"], "members": st["members"], "stem": st["stem"],
-             "source": st.get("source")}
+             "source": st.get("source"), "parent": st.get("parent")}
             for st in ds.mr_sets.values()
         ],
         "groupings": ds.groupings,
@@ -79,7 +79,8 @@ def apply(ds: Dataset, proj: dict) -> list[str]:
                 name = ds.add_split_set(st["source"])
                 ds.mr_sets[name]["title"] = st.get("title") or ds.mr_sets[name]["title"]
             else:
-                ds.add_mr_set(st.get("members") or [], title=st.get("title", ""), stem=st.get("stem") or "")
+                ds.add_mr_set(st.get("members") or [], title=st.get("title", ""), stem=st.get("stem") or "",
+                              parent=st.get("parent") or "")
         except (DataError, KeyError) as e:
             warnings.append(f"Multiple-response set “{st.get('title', '')}” was not restored: {e}")
     for name, groups in (proj.get("groupings") or {}).items():
