@@ -396,7 +396,8 @@ table.qt { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .notes { padding: 2px 11px 0; color: var(--muted); font-size: var(--fs-s); }
 .card-error { padding: 8px 11px; color: var(--danger); }
 
-.chart-box { flex: 1 1 340px; min-width: 300px; max-width: 640px; }
+.chart-box { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.chart-draw { max-width: 100%; }
 .chart-box h5, .sec-title { margin: 0 0 4px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .sec-title .include { margin-left: auto; }
 .view-switch { margin-left: auto; flex: none; }
@@ -410,8 +411,8 @@ table.qt { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .g-head { color: var(--muted); font-size: var(--fs-s); margin-bottom: 3px; }
 .g-row { margin-bottom: 4px; }
 .g-row .muted { text-align: center; }
-.chart { width: 100%; display: block; overflow: visible; }
-.chart text { fill: var(--muted); font-size: 10.5px; font-family: inherit; }
+.chart { max-width: 100%; height: auto; display: block; overflow: visible; }
+.chart text { fill: var(--muted); font-size: max(10.5px, calc(var(--fs) - 1px)); font-family: inherit; }
 .chart .lab { fill: var(--ink-2); }
 .chart .grid { stroke: var(--chart-grid); stroke-width: 1; }
 .chart .axis { stroke: var(--line); stroke-width: 1; }
@@ -521,4 +522,4 @@ body.resizing .main { pointer-events: none; }
 .notes-box { max-height: min(220px, 34vh); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-2); padding: 6px 10px; font-size: var(--fs-s); }
 .notes-box .update-notes li { margin: 2px 0; }
 .no-labels .vrow .vn { font-family: inherit; font-size: var(--fs); }
-.chart-box h5 .chart-type { margin-left: auto; height: 20px; padding: 0 4px; font-size: var(--fs-xs); text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--ink-2); }
+.chart-box h5 .chart-type { margin-left: auto; height: 20px; padding: 0 20px 0 5px; background-position: right 4px center; font-size: var(--fs-xs); text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--ink-2); }

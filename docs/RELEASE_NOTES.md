@@ -1,3 +1,12 @@
+## QuantAnalyst 0.6.2
+
+- Charts are sized to their table and line up with its top, in the app and in Excel
+- Donut and pie: the legend sits right beside the circle; the tooltip no longer covers it
+- Excel: text under a table wraps beside the chart instead of hiding behind it
+- Excel: values on charts keep their % sign, with readable label colours
+
+Download `QuantAnalyst-Setup-0.6.2.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 0.6.1
 
 - Multiple response: pick the question's own variable (e.g. b2 for b2_1, b2_2); it is suggested for you
