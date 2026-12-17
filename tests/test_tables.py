@@ -104,3 +104,51 @@ def test_export_both_layouts(sample, tmp_path):
         wb = openpyxl.load_workbook(out)
         assert wb.sheetnames[0] == "Contents"
         assert len(wb.sheetnames) == (3 if layout == "sheets" else 2)
+
+
+def mr_data():
+    df = pd.DataFrame({
+        "C12": ["x"] * 6,
+        "C12_1": [1, 0, 1, 1, 0, np.nan],
+        "C12_2": [0, 0, 1, 0, 1, np.nan],
+        "C12_98": [0, 1, 0, 0, 0, np.nan],
+        "C12_oth": ["a", None, None, None, None, None],
+        "sex": [1, 2, 1, 2, 1, 2],
+        "H_1": [30, 41, 25, 60, 33, 20],   # numbers, not yes/no: not a multiple-response set
+        "H_2": [1, 2, 3, 4, 5, 6],
+    })
+    return Dataset(df, "t", variable_labels={"C12": "Which keyboards do you use?", "C12_1": "Ridmik",
+                                             "C12_2": "Avro", "C12_98": "Other"})
+
+
+def test_multiple_response_detected_and_counted():
+    ds = mr_data()
+    assert list(ds.mr_sets) == ["$C12"]
+    s = ds.mr_sets["$C12"]
+    assert s["members"] == ["C12_1", "C12_2", "C12_98"] and s["title"].startswith("C12: Which")
+    t = tables.build(ds, ["$C12"])[0]
+    assert t["kind"] == "mr"
+    ridmik, avro, other, resp = t["rows"]
+    assert (ridmik["cells"][0]["n"], resp["cells"][0]["n"]) == (3, 5)  # the empty row is left out
+    assert ridmik["cells"][0]["c"] == pytest.approx(60)
+    assert "Ridmik" in t["interpretation"][0]
+
+
+def test_multiple_response_by_columns_and_export(tmp_path):
+    ds = mr_data()
+    ds.set_kind("sex", "categorical")
+    t = tables.build(ds, ["$C12"], ["sex"])[0]
+    assert [c["n"] for c in t["rows"][0]["cells"]] == [3, 2, 1]
+    export.write(tmp_path / "mr.xlsx", [t])
+    with pytest.raises(Exception):
+        tables.build(ds, ["sex"], ["$C12"])
+
+
+def test_manual_multiple_response_set():
+    ds = mr_data()
+    ds.remove_mr_set("$C12")
+    name = ds.add_mr_set(["C12_1", "C12_2"], title="Keyboards")
+    assert ds.mr_sets[name]["title"] == "Keyboards"
+    from quantanalyst.data import DataError
+    with pytest.raises(DataError):
+        ds.add_mr_set(["H_1", "H_2"])
