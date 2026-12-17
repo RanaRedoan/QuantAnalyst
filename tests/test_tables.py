@@ -484,3 +484,17 @@ def test_regression_linear_and_logistic(tmp_path):
     ws = openpyxl.load_workbook(path).worksheets[2]
     values = [c.value for row in ws.iter_rows() for c in row if c.value is not None]
     assert "Logistic regression" in values and "Odds ratio" in values and "Constant" in values
+
+
+def test_nested_columns_show_only_combinations_that_exist():
+    # each upazila belongs to one district: no empty "Narsingdi › Jashore Sadar" columns
+    df = pd.DataFrame({"district": [1, 1, 1, 2, 2, 2] * 10, "upazila": [1, 2, 2, 3, 4, 4] * 10,
+                       "sex": [1, 2] * 30})
+    ds = Dataset(df, "t", value_labels={"district": {1: "Jashore", 2: "Narsingdi"},
+                                        "upazila": {1: "Sadar", 2: "Manirampur", 3: "Belabo", 4: "Shibpur"},
+                                        "sex": {1: "Male", 2: "Female"}})
+    t = tables.build(ds, ["sex"], ["district", "upazila"], nested=True)[0]
+    assert [c["text"] for c in t["header"][1][1:-1]] == ["Jashore", "Narsingdi"]
+    assert [c["span"] for c in t["header"][1][1:-1]] == [2, 2]
+    assert [c["text"] for c in t["header"][2][1:]] == ["Sadar", "Manirampur", "Belabo", "Shibpur", "Total"]
+    assert all(c["n"] for c in t["rows"][-1]["cells"])  # no empty column left

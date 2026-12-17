@@ -167,10 +167,12 @@ def _mr(t):
     ti = _total_index(t)
     leaves = [j for j, g in enumerate(t["groups"]) if g != 0]
     cols = leaves if 0 < len(leaves) <= MAX_SERIES else [ti]
+    note = "" if cols != [ti] else (f"The table has {len(leaves)} columns, too many to draw side by side, "
+                                    "so the chart shows the total.")
     return {"type": "bar", "options": ["bar", "column"], "title": t["title"], "categories": labels,
             "series": [{"name": "Total" if j == ti else leaf_labels[j], "values": [r["cells"][j]["c"] for r in rows]}
                        for j in cols],
-            "unit": "%", "measure": "% of cases"}
+            "unit": "%", "measure": "% of cases", "note": note}
 
 
 def _summary(t, ds):
