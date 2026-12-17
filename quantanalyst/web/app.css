@@ -252,7 +252,12 @@ button { cursor: pointer; }
 .search .i { position: absolute; left: 7px; top: 5px; width: 14px; height: 14px; color: var(--faint); }
 .search input { width: 100%; height: 24px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--panel-2); padding: 0 8px 0 26px; outline: none; }
 .search input:focus { border-color: var(--accent); background: var(--panel); }
-.vhead, .vrow { display: grid; grid-template-columns: 20px 18px minmax(70px, 38%) 1fr auto; align-items: center; column-gap: 5px; padding: 0 6px 0 5px; }
+.vhead, .vrow { display: grid; grid-template-columns: 20px 18px var(--name-w, minmax(70px, 38%)) minmax(0, 1fr) auto; align-items: center; column-gap: 5px; padding: 0 6px 0 5px; }
+.no-labels .vhead, .no-labels .vrow { grid-template-columns: 20px 18px minmax(0, 1fr) 0 auto; }
+.no-labels .vrow .vl, .no-labels .vh-label, .no-labels .col-grip { display: none; }
+.vh-name { position: relative; align-self: stretch; display: flex; align-items: center; min-width: 0; }
+.col-grip { position: absolute; top: 3px; bottom: 3px; right: -5px; width: 7px; cursor: col-resize; border-right: 1px solid var(--line); z-index: 2; }
+.col-grip:hover, .col-grip.dragging { border-right: 2px solid var(--accent); }
 .vhead { height: 22px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--muted); font-size: var(--fs-s); font-weight: 600; flex: none; }
 .var-list { flex: 1; overflow: auto; padding-bottom: 8px; }
 .vrow { height: var(--row-h); cursor: default; position: relative; border-bottom: 1px solid transparent; user-select: none; }
@@ -512,3 +517,4 @@ body.resizing .main { pointer-events: none; }
 .status-update .i { width: 12px; height: 12px; stroke-width: 2.2; }
 .notes-box { max-height: min(220px, 34vh); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-2); padding: 6px 10px; font-size: var(--fs-s); }
 .notes-box .update-notes li { margin: 2px 0; }
+.no-labels .vrow .vn { font-family: inherit; font-size: var(--fs); }

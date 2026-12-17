@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_file, send_from_directory
+from flask.json.provider import DefaultJSONProvider
 
 from . import APP_NAME, __version__, export, project, stats, tables
 from .data import EXTENSIONS, FORMATS, KIND_NAMES, DataError, Dataset, excel_sheets, load
@@ -30,8 +31,37 @@ class State:
         self.startup_project: str | None = None
 
 
+class JSONProvider(DefaultJSONProvider):
+    """Also writes numpy and pandas values (numpy.bool_, numpy.int64, Timestamp, NaN …)."""
+
+    @staticmethod
+    def default(o):
+        import math
+
+        import numpy as np
+        import pandas as pd
+
+        if isinstance(o, np.bool_):
+            return bool(o)
+        if isinstance(o, np.integer):
+            return int(o)
+        if isinstance(o, np.floating):
+            f = float(o)
+            return None if math.isnan(f) or math.isinf(f) else f
+        if isinstance(o, np.ndarray):
+            return o.tolist()
+        if isinstance(o, (pd.Timestamp, pd.Timedelta)):
+            return None if pd.isna(o) else str(o)
+        if o is pd.NaT or o is pd.NA:
+            return None
+        if isinstance(o, (set, frozenset)):
+            return sorted(o, key=str)
+        return DefaultJSONProvider.default(o)
+
+
 def create_app(state: State | None = None) -> Flask:
     app = Flask(__name__, static_folder=None)
+    app.json = JSONProvider(app)
     app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 ** 3
     st = state or State()
     app.config["QA_STATE"] = st

@@ -1,3 +1,11 @@
+## QuantAnalyst 0.5.2
+
+- Fixes the error when opening Stata (.dta) and SPSS (.sav) files
+- Drag the line between Name and Label to resize the columns
+- No Label column when the file has no separate labels (Excel, CSV)
+
+Download `QuantAnalyst-Setup-0.5.2.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 0.5.1
 
 - Update box is compact, with What's new in its own scroll box
