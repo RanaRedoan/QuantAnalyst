@@ -228,3 +228,22 @@ def test_grouped_ranges_saved_in_project(tmp_path):
     again = sample_dataset()
     assert project.apply(again, proj) == []
     assert again.view_name("age") != "age" and again.groupings["age"][1]["label"] == "40+"
+
+
+def test_export_table_chart_or_both(sample, tmp_path):
+    t = tables.build(sample, ["education"], ["area"])[0]
+    variants = [{**t, "export_chart": False}, {**t, "export_table": False, "export_chart": True},
+                {**t, "export_chart": True}]
+    import zipfile
+
+    import openpyxl
+
+    out = tmp_path / "c.xlsx"
+    export.write(out, variants, layout="sheets")
+    names = zipfile.ZipFile(out).namelist()
+    assert len([n for n in names if n.startswith("xl/charts/chart")]) == 2
+    wb = openpyxl.load_workbook(out)
+    only_table, only_chart, both = (wb[n] for n in wb.sheetnames[1:])
+    labels = lambda ws: [c.value for c in ws["A"]]
+    assert "Primary" in labels(only_table) and "Primary" in labels(both)
+    assert "Primary" not in labels(only_chart)

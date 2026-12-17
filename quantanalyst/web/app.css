@@ -395,6 +395,8 @@ table.qt { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .chart-box h5, .sec-title { margin: 0 0 4px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .sec-title .include { margin-left: auto; }
 .view-switch { margin-left: auto; flex: none; }
+.export-sel { height: 22px; font-size: var(--fs-s); }
+.card-head .tools .tb { height: 22px; }
 .view-switch + .tools { margin-left: 8px; }
 .g-head, .g-row { display: grid; grid-template-columns: 80px 20px 80px 1fr 24px; gap: 6px; align-items: center; }
 .g-head { color: var(--muted); font-size: var(--fs-s); margin-bottom: 3px; }

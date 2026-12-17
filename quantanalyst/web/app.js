@@ -20,11 +20,12 @@ const S = {
   flags: {},             // row variable -> {table, reading, tests, chart}: what goes into the export
   building: false,
   testCache: {},         // "test|row|col" -> result
+  chartOpen: {},         // row variable -> chart opened with its Chart button
   projectPath: "",       // where the open project was saved
   panes: { sidebar: true, drawer: true },
 };
 
-const PREF_DEFAULTS = { theme: "light", fs: 12, decimals: 1, charts: true, chartsExport: true, heat: true };
+const PREF_DEFAULTS = { theme: "light", fs: 12, decimals: 1, charts: false, chartsExport: false, heat: true };
 const PREFS = Object.assign({}, PREF_DEFAULTS, JSON.parse(localStorage.getItem("qa-prefs") || "{}"));
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -191,8 +192,8 @@ function menus() {
       { label: "Nest column variables", cmd: "nested", check: S.nested, off: S.cols.length < 2 },
     ] },
     { label: "Graphics", items: [
-      { label: "Show recommended charts", cmd: "charts", check: PREFS.charts },
-      { label: "Add charts to Excel export", cmd: "charts-export", check: PREFS.chartsExport },
+      { label: "Open all charts", cmd: "charts", check: PREFS.charts },
+      { label: "Export new tables with their chart", cmd: "charts-export", check: PREFS.chartsExport },
       { label: "Highlight crosstab cells", cmd: "heat", check: PREFS.heat },
     ] },
     { label: "Window", items: [
@@ -503,7 +504,7 @@ async function restoreUi(proj, warnings) {
   Object.assign(S, {
     rows: (ui.rows || []).filter(known), cols: (ui.cols || []).filter(known),
     nested: !!ui.nested, showMissing: !!ui.showMissing, display: ui.display || "both", pct: ui.pct || "c",
-    labels: ui.labels !== false, flags: ui.flags || {}, view: ui.view === "analyze" ? "analyze" : "data",
+    labels: ui.labels !== false, flags: ui.flags || {}, chartOpen: ui.charts || {}, view: ui.view === "analyze" ? "analyze" : "data",
   });
   for (const t of ui.tests || []) {
     try {
@@ -521,7 +522,7 @@ async function restoreUi(proj, warnings) {
 function uiState() {
   return {
     view: S.view, rows: S.rows, cols: S.cols, nested: S.nested, showMissing: S.showMissing,
-    display: S.display, pct: S.pct, labels: S.labels, flags: S.flags,
+    display: S.display, pct: S.pct, labels: S.labels, flags: S.flags, charts: S.chartOpen,
     tests: Object.values(S.testCache).map((r) => r._spec).filter(Boolean),
   };
 }
@@ -569,7 +570,7 @@ async function closeData() {
 function setDataset(ds, fresh, quiet) {
   S.ds = ds;
   if (fresh) {
-    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", flags: {} });
+    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", flags: {}, chartOpen: {} });
     S.checked = new Set(); S.expanded = new Set(); S.anchor = null;
     gridCache.clear();
     if (!quiet) toast(`Opened ${ds.name}: ${plural(ds.n_rows, "row")}, ${plural(ds.n_cols, "variable")}.`);
@@ -625,7 +626,7 @@ function render() {
   });
   document.querySelectorAll("#toolbar [data-cmd=view-data]").forEach((b) => b.classList.toggle("on", has && S.view === "data"));
   document.querySelectorAll("#toolbar [data-cmd=view-analyze]").forEach((b) => b.classList.toggle("on", has && S.view === "analyze"));
-  document.querySelectorAll("#toolbar [data-cmd=charts]").forEach((b) => { b.classList.toggle("on", PREFS.charts); b.title = PREFS.charts ? "Hide charts" : "Show charts"; });
+  document.querySelectorAll("#toolbar [data-cmd=charts]").forEach((b) => { b.classList.toggle("on", PREFS.charts); b.title = PREFS.charts ? "Close all charts" : "Open all charts"; });
   $("#sidebar").hidden = !has || !S.panes.sidebar;
   $("#rs-sidebar").hidden = !has || !S.panes.sidebar;
   $("#weight-box").hidden = !has;
@@ -1211,7 +1212,7 @@ function renderAnalyze() {
             </span></span>
           <label class="check" title="Add a row for people who did not answer"><input type="checkbox" id="miss" ${S.showMissing ? "checked" : ""}>Missing</label>
           <label class="check" title="Shade cells by their percentage to spot patterns" ${S.cols.length ? "" : "hidden"}><input type="checkbox" id="heat" ${PREFS.heat ? "checked" : ""}>Highlight</label>
-          <label class="check" title="Show the recommended chart next to each table"><input type="checkbox" id="charts" ${PREFS.charts ? "checked" : ""}>Charts</label>
+          <label class="check" title="Open the recommended chart of every table"><input type="checkbox" id="charts" ${PREFS.charts ? "checked" : ""}>All charts</label>
           <span class="spacer"></span>
           <button class="btn btn-primary" id="export-btn" ${hasTables ? "" : "disabled"}>${ICON.excel}<span>Export to Excel</span></button>
         </div>
@@ -1303,8 +1304,11 @@ function renderToolbarState() {
 
 function flagsOf(t) {
   const key = t.row_var;
-  if (!S.flags[key]) S.flags[key] = { table: true, reading: true, tests: true, chart: PREFS.chartsExport };
-  return S.flags[key];
+  if (!S.flags[key]) S.flags[key] = { table: true, reading: true, tests: true, what: PREFS.chartsExport ? "both" : "table" };
+  const f = S.flags[key];
+  if (!f.what) f.what = f.chart ? "both" : "table"; // projects saved before the export choice
+  if (!t.chart && f.what !== "table") f.what = "table";
+  return f;
 }
 
 function renderResults() {
@@ -1344,15 +1348,22 @@ const incBox = (i, what, on, title) => `<label class="include" title="${esc(titl
 
 function cardHTML(t, i) {
   const f = flagsOf(t);
+  const open = !!(t.chart && (PREFS.charts || S.chartOpen[t.row_var]));
+  const exportSel = `<select class="select export-sel" data-export="${i}" title="What goes into the Excel file">
+      <option value="table" ${f.table && f.what === "table" ? "selected" : ""}>Export: table</option>
+      ${t.chart ? `<option value="chart" ${f.table && f.what === "chart" ? "selected" : ""}>Export: chart</option>
+      <option value="both" ${f.table && f.what === "both" ? "selected" : ""}>Export: table + chart</option>` : ""}
+      <option value="none" ${!f.table ? "selected" : ""}>Don't export</option></select>`;
   const tools = `<div class="tools">
-      ${t.kind !== "error" ? `<label class="include" title="Put this table in the Excel file"><input type="checkbox" data-flag="table" data-card-i="${i}" ${f.table ? "checked" : ""}>Export</label>
+      ${t.kind !== "error" && t.chart ? `<button class="tb ${open ? "on" : ""}" data-chart="${i}" title="${open ? "Close" : "Open"} the recommended chart"><svg class="i" viewBox="0 0 24 24"><path d="M4 19h16M7 16v-5M12 16V6M17 16v-8"/></svg><span>Chart</span></button>` : ""}
+      ${t.kind !== "error" ? `${exportSel}
       <button class="icon-btn" data-copy="${i}" title="Copy this table (paste into Excel or Word)">${ICON.copy}</button>` : ""}
       <button class="icon-btn" data-drop="${i}" title="Remove this table">${ICON.x}</button></div>`;
   if (t.kind === "error") {
     return `<article class="card" data-card="${i}"><div class="card-head"><div><span class="num">${i + 1}</span><h3>${esc(t.title)}</h3></div>${tools}</div>
       <div class="card-error">${esc(t.message)}</div></article>`;
   }
-  const chart = PREFS.charts && t.chart ? `<div class="chart-box"><h5>Chart <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(t.chart.measure || "")}</span>${incBox(i, "chart", f.chart, "Put this chart in the Excel file")}</h5>${chartHTML(t.chart)}</div>` : "";
+  const chart = open ? `<div class="chart-box"><h5>Chart <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(t.chart.measure || "")}</span></h5>${chartHTML(t.chart)}</div>` : "";
   const v = t.kind !== "mr" ? varByName(t.row_var) : null;
   const viewSwitch = v && numberLike(v) ? `<span class="segmented view-switch" title="How to show this numeric variable">
       <button data-view-var="${esc(v.name)}" data-mode="table" class="${v.view === "table" ? "on" : ""}" title="One row for each value">Full table</button>
@@ -1587,6 +1598,20 @@ function wireCards(area) {
     if (b.dataset.mode === "groups") return groupsDialog(b.dataset.viewVar);
     setVarView(b.dataset.viewVar, { mode: b.dataset.mode });
   });
+  area.querySelectorAll("[data-export]").forEach((sel) => sel.onchange = () => {
+    const f = flagsOf(S.results[+sel.dataset.export]);
+    f.table = sel.value !== "none";
+    if (f.table) f.what = sel.value;
+    renderResults(); renderToolbarState();
+    $("#export-btn").disabled = !S.results.some((x) => x.kind !== "error" && flagsOf(x).table);
+  });
+  area.querySelectorAll("[data-chart]").forEach((b) => b.onclick = () => {
+    const t = S.results[+b.dataset.chart];
+    const open = PREFS.charts || S.chartOpen[t.row_var];
+    if (PREFS.charts && open) { PREFS.charts = false; savePrefs(); S.results.forEach((x) => { S.chartOpen[x.row_var] = x !== t; }); }
+    else S.chartOpen[t.row_var] = !open;
+    renderResults(); renderMenubar(); render();
+  });
   area.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => copyTables([S.results[+b.dataset.copy]]));
   area.querySelectorAll("[data-drop]").forEach((b) => b.onclick = () => {
     const t = S.results[+b.dataset.drop];
@@ -1730,10 +1755,11 @@ function exportDialog() {
   const shown = { both: "Counts and percentages", n: "Counts only", pct: "Percentages only" }[S.display];
   const nRead = list.filter((t) => flagsOf(t).reading && (t.interpretation || []).length).length;
   const nTests = list.filter((t) => flagsOf(t).tests && (t.test_results || []).length).length;
-  const nCharts = list.filter((t) => flagsOf(t).chart && t.chart).length;
+  const nCharts = list.filter((t) => flagsOf(t).what !== "table" && t.chart).length;
+  const nTables = list.filter((t) => flagsOf(t).what !== "chart").length;
   modal(dlg("Export to Excel", `
-    <p>${plural(list.length, "table")} · shows ${esc(shown.toLowerCase())}, ${PREFS.decimals} decimal${PREFS.decimals === 1 ? "" : "s"}.<br>
-      With ${nRead} explanation${nRead === 1 ? "" : "s"}, ${nTests} test result${nTests === 1 ? "" : "s"} and ${plural(nCharts, "chart")}. Untick “Include in export” on a table to leave a part out.</p>
+    <p>${plural(nTables, "table")} and ${plural(nCharts, "chart")} · shows ${esc(shown.toLowerCase())}, ${PREFS.decimals} decimal${PREFS.decimals === 1 ? "" : "s"}.<br>
+      With ${nRead} explanation${nRead === 1 ? "" : "s"} and ${nTests} test result${nTests === 1 ? "" : "s"}. Choose table, chart or both on each table, and untick “Include in export” to leave an explanation or test out.</p>
     <div class="choice-list">
       <label class="choice on"><input type="radio" name="layout" value="sheets" checked><span><b>One sheet per table</b><small>Plus a contents sheet with links to each table.</small></span></label>
       <label class="choice"><input type="radio" name="layout" value="single"><span><b>All tables on one sheet</b><small>Easy to scroll, print or copy into a report.</small></span></label>
@@ -1751,7 +1777,8 @@ async function doExport(list, layout) {
   const filename = `${base} - tables.xlsx`;
   const tables = list.map((t) => {
     const f = flagsOf(t);
-    return { ...t, export_reading: f.reading, export_tests: f.tests, export_chart: !!(f.chart && t.chart) };
+    return { ...t, export_reading: f.reading, export_tests: f.tests, export_table: f.what !== "chart" || !t.chart,
+      export_chart: !!(t.chart && f.what !== "table") };
   });
   const body = { tables, display: S.display, pct: S.pct, layout, filename, decimals: PREFS.decimals };
   try {
@@ -1777,8 +1804,8 @@ function prefsDialog() {
       <label>Theme</label><span class="segmented" id="pf-theme">${[["light", "Light"], ["dark", "Dark"], ["system", "Same as Windows"]].map(([k, t]) => `<button data-v="${k}" class="${p.theme === k ? "on" : ""}">${t}</button>`).join("")}</span>
       <label>Text size</label><span style="display:flex;align-items:center;gap:8px"><input type="range" id="pf-fs" min="10" max="16" step="1" value="${p.fs}"><span id="pf-fs-v" class="mono">${p.fs}px</span></span>
       <label>Percent decimals</label><span class="segmented" id="pf-dec">${[0, 1, 2].map((d) => `<button data-v="${d}" class="${p.decimals === d ? "on" : ""}">${d}</button>`).join("")}</span>
-      <label>Charts</label><label class="check"><input type="checkbox" id="pf-charts" ${p.charts ? "checked" : ""}>Show a recommended chart with each table</label>
-      <label></label><label class="check"><input type="checkbox" id="pf-cx" ${p.chartsExport ? "checked" : ""}>Add charts to the Excel export</label>
+      <label>Charts</label><label class="check"><input type="checkbox" id="pf-charts" ${p.charts ? "checked" : ""}>Open the chart of every table automatically</label>
+      <label></label><label class="check"><input type="checkbox" id="pf-cx" ${p.chartsExport ? "checked" : ""}>Export new tables as “table + chart”</label>
       <label>Crosstabs</label><label class="check"><input type="checkbox" id="pf-heat" ${p.heat ? "checked" : ""}>Highlight cells by their percentage</label>
     </div>
     <p class="hint" style="margin-top:12px">Saved on this computer. Shortcuts: Ctrl+= and Ctrl+- change the text size.</p>`,
@@ -1808,7 +1835,8 @@ function guideDialog() {
       <li><b>Tables</b>: click a variable to put it in Rows. Use “Col” to split tables by it. Tick several variables (or Ctrl/Shift+click) and use the buttons under the list.</li>
       <li><b>Nested columns</b> follow the order in the Columns box: the first is the outer one. Drag a chip onto another to reorder.</li>
       <li><b>Select-all questions</b>: tick the yes/no variables (filter by the question's stem, then tick all shown) and choose “Combine as multiple response”. For one variable with codes like “1 3 5”, use “Split codes”.</li>
-      <li><b>Export</b>: each table, chart, explanation and test result has its own “Include in export” box.</li>
+      <li><b>Charts</b>: click “Chart” on a table to open its recommended chart (Graphics › Open all charts opens every one).</li>
+      <li><b>Export</b>: on each table choose table, chart or table + chart; explanations and test results have their own “Include in export” box.</li>
       <li><b>Save project</b> (Ctrl+S) to stop and carry on later from the same place.</li>
     </ul>`, `<button class="btn btn-primary" data-close>Got it</button>`), null, null, "wide");
 }

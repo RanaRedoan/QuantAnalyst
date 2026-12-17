@@ -1,17 +1,17 @@
-## QuantAnalyst 0.4.0
+## QuantAnalyst 0.5.0
 
 - **A desktop-style workspace**: a menu bar (File, Edit, View, Data, Statistics, Graphics, Window, Help) and toolbar, smaller and denser text, a Name | Label variable list, a properties pane, and a status bar. The open file's name is shown at the top instead of the logo.
 - **Dark theme and text size**: View › Theme, View › Larger / Smaller text (Ctrl+= and Ctrl+-), and Edit › Preferences for decimals, charts and highlighting.
 - **Numbers as a full table, a summary or your own ranges**: each table of a numeric variable has a switch. *Summary* shows N, mean, SD, median, mode, minimum and maximum; *Ranges* lets you set groups with a label, e.g. 1 to 4 = "1 to 4 members", 5 to 6 = "5 to 6 members". Ranges work in rows and columns, in charts, the export and saved projects.
-- **Recommended charts** with every table, and native Excel charts in the export.
-- **Include in export boxes** for each table's chart, "What this shows" and statistical tests: unticked parts are left out of the Excel file.
+- **Recommended charts** for every table, opened with the table's *Chart* button (or Graphics › Open all charts), and native Excel charts in the export.
+- **Choose what to export** for each table: the table, the chart, or both. "What this shows" and the statistical tests have their own *Include in export* boxes.
 - **Save your work as a project (.qap)** and open it later to carry on where you stopped. Double-click a .qap file to open it.
 - **Multiple response is now your choice**: variables are no longer grouped automatically. Tick several variables (or Ctrl/Shift+click, or filter by the stem and tick all shown) and choose "Combine as multiple response", or use Data › Define multiple response. A variable with codes such as "1 3 5" can be split with one click.
 - **Nested tables keep your order**: the first column variable is the outer one, in the table, its title and the chart. Drag a chip onto another to reorder.
 - **Copy tables** to paste into Excel or Word (Edit › Copy all tables, or the copy button on a table).
 - The developer's email is shown in the status bar.
 
-Download `QuantAnalyst-Setup-0.4.0.exe` below, or click *Update now* inside QuantAnalyst 0.3.0. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+Download `QuantAnalyst-Setup-0.5.0.exe` below, or click *Update now* inside QuantAnalyst 0.3.0. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
 
 ## QuantAnalyst 0.3.0
 

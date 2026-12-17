@@ -101,6 +101,16 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
         ws.cell(row, 1, t.get("message", "")).font = Font(color="B91C1C")
         return row
     row += 1
+    if t.get("chart") and t.get("export_chart") and not t.get("export_table", True):
+        # chart only: the chart where the table would be, then the reading and tests below it
+        try:
+            row = add_chart(ws, t["chart"], row, 1)
+        except Exception:  # noqa: BLE001
+            pass
+        for note in t.get("notes", []):
+            ws.cell(row, 1, note).font = Font(color=MUTED, italic=True, size=9)
+            row += 1
+        return _reading_and_tests(ws, t, row) - 1
     counts = t["value_type"] == "counts"
     per_leaf = 2 if counts and display == "both" else 1
     n_leaves = len(t["groups"])
@@ -184,6 +194,16 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     for note in t.get("notes", []):
         ws.cell(row, 1, note).font = Font(color=MUTED, italic=True, size=9)
         row += 1
+    row = _reading_and_tests(ws, t, row)
+    if t.get("chart") and t.get("export_chart", True):
+        try:
+            row = max(row, add_chart(ws, t["chart"], start_row, last_col + 2))
+        except Exception:  # noqa: BLE001 — never lose the tables over a chart
+            pass
+    return row - 1
+
+
+def _reading_and_tests(ws, t: dict, row: int) -> int:
     if t.get("interpretation") and t.get("export_reading", True):
         row += 1
         ws.cell(row, 1, "What this shows").font = Font(bold=True, color=ACCENT)
@@ -203,12 +223,7 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
         for w in res.get("warnings", []):
             ws.cell(row, 1, f"Note: {w}").font = Font(color="B45309", italic=True, size=9)
             row += 1
-    if t.get("chart") and t.get("export_chart", True):
-        try:
-            row = max(row, add_chart(ws, t["chart"], start_row, last_col + 2))
-        except Exception:  # noqa: BLE001 — never lose the tables over a chart
-            pass
-    return row - 1
+    return row
 
 
 PALETTE = ["257DE0", "F47230", "00B894", "F2A600", "EE7FAC", "008A17", "6A4CE2", "EC4647"]
