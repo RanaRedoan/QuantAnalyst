@@ -62,7 +62,11 @@ def whats_new(body: str, version: str) -> list[str]:
             inside = version in line
             continue
         if inside and line.startswith(("- ", "* ")):
-            text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line[2:])  # [text](link) → text
+            text = line[2:]
+            lead = re.match(r"\*\*(.+?)\*\*\s*:", text)
+            if lead:  # "**Short title**: long explanation" → just the title, so the box stays small
+                text = lead.group(1)
+            text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # [text](link) → text
             lines.append(re.sub(r"[*_`]+", "", text).strip())
     return lines[:8]
 
