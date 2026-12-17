@@ -106,6 +106,14 @@ class Dataset:
         self.mr_sets: dict[str, dict] = {}
         for members, stem in detect_mr_groups(self):
             self.add_mr_set(members, stem=stem)
+        # answer strings such as "1 3 5" (one per select-all question, as SurveyCTO/ODK export them)
+        linked = {st["stem"]: n for n, st in self.mr_sets.items() if st["stem"]}
+        for col in self.df.columns:
+            if col in self.variables and looks_like_multi_select(self.df[col]):
+                if col in linked:
+                    self.mr_sets[linked[col]]["source"] = col  # same question: use the yes/no set
+                else:
+                    self.add_split_set(col)
 
     # ---- facts -------------------------------------------------------------------------
     @property
@@ -155,16 +163,50 @@ class Dataset:
         name, k = base, 2
         while name in self.mr_sets:
             name, k = f"{base}_{k}", k + 1
-        self.mr_sets[name] = {"name": name, "title": title, "members": members, "stem": stem}
+        self.mr_sets[name] = {"name": name, "title": title, "members": members, "stem": stem,
+                              "kind": "dummies", "source": None}
         return name
+
+    def add_split_set(self, var: str) -> str:
+        """A select-all question stored in one variable as codes separated by spaces ("1 3 5")."""
+        v = self.var(var)
+        tokens = split_tokens(self.df[var])
+        codes = sorted({t for row in tokens if row for t in row}, key=_token_order)
+        options = []
+        for code in codes:
+            key = _label_key(int(code)) if re.fullmatch(r"-?\d+", code) else code
+            label = v.value_labels.get(key)
+            dummy = f"{var}_{code}".replace("-", "_")
+            if not label and dummy in self.variables and self.variables[dummy].label:
+                label = self.variables[dummy].label
+            options.append((code, label or code))
+        title = f"{var}: {v.label}" if v.label else f"{var} (select all that apply)"
+        name = "$" + re.sub(r"\W+", "_", var).strip("_")[:40]
+        while name in self.mr_sets:
+            name += "_"
+        self.mr_sets[name] = {"name": name, "title": title, "members": [], "stem": var,
+                              "kind": "split", "source": var, "options": options}
+        return name
+
+    def mr_matrix(self, name: str) -> tuple[list[str], np.ndarray]:
+        """Option labels, and for every row which options were chosen (rows × options)."""
+        st = self.mr_sets[name]
+        if st["kind"] == "split":
+            tokens = split_tokens(self.df[st["source"]])
+            chosen = np.array([[bool(row) and code in row for code, _ in st["options"]] for row in tokens],
+                              dtype=bool).reshape(len(tokens), len(st["options"]))
+            return [label for _, label in st["options"]], chosen
+        chosen = np.column_stack([self.selected(m) for m in st["members"]])
+        return [self.variables[m].title for m in st["members"]], chosen
 
     def remove_mr_set(self, name: str):
         self.mr_sets.pop(name, None)
 
     def mr_info(self, name: str) -> dict:
         s = self.mr_sets[name]
-        return {"name": name, "title": s["title"], "members": s["members"],
-                "n_options": len(s["members"]), "stem": s["stem"]}
+        n = len(s["options"]) if s["kind"] == "split" else len(s["members"])
+        return {"name": name, "title": s["title"], "members": s["members"], "n_options": n,
+                "stem": s["stem"], "kind": s["kind"], "source": s.get("source")}
 
     def is_mr(self, name: str) -> bool:
         return name in self.mr_sets
@@ -530,3 +572,40 @@ def _common_title(titles: list[str]) -> str:
         n += 1
     common = first[:n].rstrip(" _-:.")
     return common if len(common) >= 3 else "Multiple response: " + ", ".join(titles[:3]) + ("…" if len(titles) > 3 else "")
+
+
+SEPARATORS = re.compile(r"[\s,;|]+")
+
+
+def split_tokens(s: pd.Series) -> list:
+    """Each answer string as a set of codes (None where missing)."""
+    out = []
+    for x in s.tolist():
+        if _is_missing(x):
+            out.append(None)
+        else:
+            text = format_value(x).strip()
+            out.append(set(t for t in SEPARATORS.split(text) if t) or None)
+    return out
+
+
+def looks_like_multi_select(s: pd.Series) -> bool:
+    """A text variable whose answers are lists of codes such as "1 3 5" or "2,4"."""
+    if is_numeric(s) or pd.api.types.is_datetime64_any_dtype(s):
+        return False
+    vals = s.dropna()
+    if len(vals) < 5:
+        return False
+    texts = vals.astype(str).str.strip()
+    texts = texts[texts != ""]
+    if texts.empty:
+        return False
+    codes_only = texts.str.fullmatch(r"-?\d+([\s,;|]+-?\d+)*")
+    if codes_only.mean() < 0.95:
+        return False
+    several = texts.str.contains(r"\d[\s,;|]+-?\d")
+    return several.mean() >= 0.02 and len({t for row in split_tokens(vals) if row for t in row}) >= 2
+
+
+def _token_order(t: str):
+    return (0, int(t), "") if re.fullmatch(r"-?\d+", t) else (1, 0, t)

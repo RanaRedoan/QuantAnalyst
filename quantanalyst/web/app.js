@@ -82,6 +82,7 @@ function fmtStat(v, key) {
   if (v === null || v === undefined || Number.isNaN(v)) return "–";
   if (key === "n") return fmtN(v);
   if (key === "r" || key === "rho") return v.toFixed(3);
+  if (key === "pct") return v.toFixed(2) + "%";
   return Math.abs(v) >= 1e6 ? nf0.format(v) : nf2.format(v);
 }
 const fmtPv = (p) => (p === null || p === undefined ? "–" : p < 0.001 ? "< 0.001" : p.toFixed(3));
@@ -199,6 +200,10 @@ function wireResizers() {
 
 function wireGlobal() {
   wireResizers();
+  $("#footer-version").textContent = `QuantAnalyst ${S.info?.version || ""} · works offline, your data stays on this computer`;
+  $("#dev-link").onclick = (e) => {
+    if (desktop()) { e.preventDefault(); window.pywebview.api.open_url(e.currentTarget.href); }
+  };
   $("#open-btn").onclick = openFile;
   $("#file-input").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) upload(f); };
   $("#views").onclick = (e) => { const b = e.target.closest("button[data-view]"); if (b) setView(b.dataset.view); };
@@ -387,19 +392,20 @@ function sidebarItems() {
   const q = S.search.trim().toLowerCase();
   const match = (v) => !q || v.name.toLowerCase().includes(q) || v.label.toLowerCase().includes(q);
   const memberOf = {};
-  for (const m of S.ds.mr_sets || []) m.members.forEach((x) => { memberOf[x] = m; });
+  const setVars = (m) => (m.source ? [m.source] : []).concat(m.members);
+  for (const m of S.ds.mr_sets || []) setVars(m).forEach((x) => { memberOf[x] = m; });
   const items = [], placed = new Set();
   let shown = 0;
   for (const v of S.ds.variables) {
     const m = memberOf[v.name];
     if (m && !placed.has(m.name)) {
       placed.add(m.name);
-      const hitMembers = m.members.map(varByName).filter(match);
+      const hitMembers = setVars(m).map(varByName).filter(match);
       const hitSet = !q || m.title.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
       if (hitSet || hitMembers.length) {
         items.push({ type: "mr", m });
         const open = S.expanded.has(m.name) || (q && hitMembers.length);
-        if (open) (hitSet && !hitMembers.length ? m.members.map(varByName) : hitMembers).forEach((x) => { items.push({ type: "var", v: x, child: true }); shown++; });
+        if (open) (hitSet && !hitMembers.length ? setVars(m).map(varByName) : hitMembers).forEach((x) => { items.push({ type: "var", v: x, child: true, set: m.name, source: x.name === m.source }); shown++; });
       }
     }
     if (m) continue;
@@ -425,7 +431,7 @@ function renderVarList() {
         <span class="vname">${m.n_options} options</span>
         ${analyze ? `${inRows ? '<span class="vbadge">Row</span>' : ""}<span class="vactions">
           <button class="vact ${inRows ? "on" : ""}" data-act="row" title="One table with all the options">Row</button>
-          <button class="vact" data-act="ungroup" title="Stop treating these as one question">Ungroup</button></span>` : ""}
+          ${m.kind === "dummies" ? `<button class="vact" data-act="ungroup" title="Stop treating these as one question">Ungroup</button>` : ""}</span>` : ""}
       </div>`;
     }
     const v = it.v;
@@ -433,17 +439,17 @@ function renderVarList() {
     const active = analyze ? inRows || inCols : S.selected === v.name;
     const badge = inRows ? '<span class="vbadge">Row</span>' : inCols ? '<span class="vbadge col">Col</span>' : "";
     return `
-    <div class="var ${it.child ? "child" : ""} ${active ? "active" : ""}" role="button" tabindex="0" draggable="true" data-var="${esc(v.name)}" title="${esc(v.title)}${v.label ? " (" + esc(v.name) + ")" : ""} · ${esc(v.kind_name)}">
+    <div class="var ${it.child ? "child" : ""} ${active ? "active" : ""}" role="button" tabindex="0" draggable="true" data-var="${esc(v.name)}" ${it.source && analyze ? `data-set="${esc(it.set)}"` : ""} title="${esc(v.title)}${v.label ? " (" + esc(v.name) + ")" : ""} · ${it.source ? "the answers as one text (e.g. “1 3 5”)" : esc(v.kind_name)}">
       <span class="vicon k-${v.kind}">${ICON[v.kind]}</span>
       <span class="vtitle">${esc(v.title)}</span>
-      ${v.label ? `<span class="vname">${esc(v.name)}</span>` : ""}
+      ${it.source ? `<span class="vname">${esc(v.name)} · all answers</span>` : v.label ? `<span class="vname">${esc(v.name)}</span>` : ""}
       ${analyze ? `${badge}<span class="vactions">
         <button class="vact ${inRows ? "on" : ""}" data-act="row" title="Show a table for this question">Row</button>
         <button class="vact ${inCols ? "on" : ""}" data-act="col" title="Split other tables by this">+ Col</button></span>` : ""}
     </div>`;
   }).join("");
   list.querySelectorAll(".var").forEach((el) => {
-    const name = el.dataset.var;
+    const name = el.dataset.set || el.dataset.var;
     el.onclick = (e) => {
       const act = e.target.closest("[data-act]")?.dataset.act;
       if (act === "expand" || (isMR(name) && S.view !== "analyze")) {
@@ -882,7 +888,7 @@ function tableHTML(t) {
       }
     });
     if (isFreq) {
-      const p = r.cells[0].c || 0;
+      const p = (counts ? r.cells[0].c : r.cells[2] && r.cells[2].value) || 0;
       h += r.type === "cat" ? `<td class="barcell"><div class="mini-bar"><div style="width:${p}%"></div></div></td>` : "<td></td>";
     }
     h += "</tr>";

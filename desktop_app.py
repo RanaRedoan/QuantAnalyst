@@ -116,8 +116,8 @@ class JsApi:
         return path
 
     def open_url(self, url):
-        """Open a GitHub page in the web browser."""
-        if url.startswith("https://github.com/"):
+        """Open a GitHub page in the web browser, or the developer's email address in the mail app."""
+        if url.startswith("https://github.com/") or url == "mailto:redoanhossain630@gmail.com":
             import webbrowser
 
             webbrowser.open(url)
