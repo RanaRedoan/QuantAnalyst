@@ -1,0 +1,261 @@
+"""Writing tables, test results and their readings to a formatted Excel workbook."""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+from . import __version__
+from .interpret import pval
+
+INK = "1F2933"
+MUTED = "6B7280"
+ACCENT = "0F766E"
+HEAD_FILL = PatternFill("solid", fgColor="F1F5F4")
+TOTAL_FILL = PatternFill("solid", fgColor="FAFAF9")
+THIN = Side(style="thin", color="D6D3D1")
+STRONG = Side(style="thin", color="57534E")
+
+PCT_NAMES = {"c": "Column %", "r": "Row %", "t": "Total %"}
+
+
+def write(target, tables: list[dict], display: str = "both", pct: str = "c",
+          layout: str = "sheets", dataset_name: str = "", decimals: int = 1):
+    """target: a path or a binary file object. display: both | n | pct. pct: c | r | t.
+    layout: sheets (one table per sheet, plus a contents sheet) or single (all on one sheet)."""
+    wb = Workbook()
+    contents = wb.active
+    contents.title = "Contents"
+    _contents_header(contents, dataset_name, display, pct)
+    used = {"Contents"}
+    if layout == "single":
+        ws = wb.create_sheet("Tables")
+        row = 1
+        for i, t in enumerate(tables, start=1):
+            start = row
+            row = write_table(ws, t, row, i, display, pct, decimals) + 2
+            _contents_line(contents, i, t, f"'Tables'!A{start}")
+        _fit_columns(ws)
+    else:
+        for i, t in enumerate(tables, start=1):
+            name = _sheet_name(f"T{i} {t.get('title', '')}", used)
+            ws = wb.create_sheet(name)
+            write_table(ws, t, 1, i, display, pct, decimals)
+            _fit_columns(ws)
+            _contents_line(contents, i, t, f"'{name}'!A1")
+    contents.column_dimensions["A"].width = 6
+    contents.column_dimensions["B"].width = 48
+    contents.column_dimensions["C"].width = 40
+    wb.save(target)
+
+
+def _contents_header(ws, dataset_name, display, pct):
+    ws["A1"] = "QuantAnalyst tables"
+    ws["A1"].font = Font(size=16, bold=True, color=INK)
+    shown = {"both": f"Counts and {PCT_NAMES[pct].lower()}", "n": "Counts",
+             "pct": PCT_NAMES[pct]}[display]
+    lines = [f"Data: {dataset_name}" if dataset_name else "",
+             f"Shows: {shown}",
+             f"Made {datetime.now():%d %B %Y, %H:%M} with QuantAnalyst {__version__}"]
+    r = 2
+    for line in lines:
+        if line:
+            ws.cell(r, 1, line).font = Font(color=MUTED)
+            r += 1
+    ws.cell(r + 1, 1, "#").font = Font(bold=True, color=INK)
+    ws.cell(r + 1, 2, "Table").font = Font(bold=True, color=INK)
+    ws.cell(r + 1, 3, "Details").font = Font(bold=True, color=INK)
+    for c in range(1, 4):
+        ws.cell(r + 1, c).border = Border(bottom=STRONG)
+    ws._qa_next = r + 2  # type: ignore[attr-defined]
+
+
+def _contents_line(ws, i, t, ref):
+    r = ws._qa_next  # type: ignore[attr-defined]
+    ws.cell(r, 1, i).font = Font(color=MUTED)
+    c = ws.cell(r, 2, t.get("title", ""))
+    c.hyperlink = f"#{ref}"
+    c.font = Font(color=ACCENT, underline="single")
+    ws.cell(r, 3, t.get("subtitle", "")).font = Font(color=MUTED)
+    ws._qa_next = r + 1  # type: ignore[attr-defined]
+
+
+def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, decimals: int) -> int:
+    """Write one table starting at `row`; returns the last row used."""
+    ws.cell(row, 1, f"Table {number}. {t.get('title', '')}").font = Font(size=13, bold=True, color=INK)
+    row += 1
+    if t.get("subtitle"):
+        ws.cell(row, 1, t["subtitle"]).font = Font(color=MUTED, italic=True)
+        row += 1
+    if t.get("kind") == "error":
+        ws.cell(row, 1, t.get("message", "")).font = Font(color="B91C1C")
+        return row
+    row += 1
+    counts = t["value_type"] == "counts"
+    per_leaf = 2 if counts and display == "both" else 1
+    n_leaves = len(t["groups"])
+    last_col = 1 + n_leaves * per_leaf
+    pct_fmt = "0." + "0" * decimals + "%" if decimals else "0%"
+    num_fmt = "#,##0" if not t.get("weighted") else "#,##0.0"
+
+    # header
+    header = t["header"]
+    first_header_row = row
+    for level, cells in enumerate(header):
+        if not any(c["text"] for c in cells):
+            continue
+        col = 2
+        for cell in cells[1:]:
+            span = cell["span"] * per_leaf
+            c = ws.cell(row, col, cell["text"])
+            c.font = Font(bold=True, color=INK if not cell.get("var") else ACCENT)
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            if span > 1:
+                ws.merge_cells(start_row=row, start_column=col, end_row=row, end_column=col + span - 1)
+            col += span
+        row += 1
+    if counts and display == "both":
+        for j in range(n_leaves):
+            ws.cell(row, 2 + 2 * j, "N").font = Font(bold=True, color=MUTED)
+            ws.cell(row, 3 + 2 * j, "%").font = Font(bold=True, color=MUTED)
+            for k in (2 + 2 * j, 3 + 2 * j):
+                ws.cell(row, k).alignment = Alignment(horizontal="center")
+        row += 1
+    elif counts and not t.get("col_vars"):
+        ws.cell(row, 2, "N" if display == "n" else "%").font = Font(bold=True, color=MUTED)
+        ws.cell(row, 2).alignment = Alignment(horizontal="center")
+        row += 1
+    stub = ws.cell(row - 1, 1, t.get("stub", ""))
+    stub.font = Font(bold=True, color=INK)
+    stub.alignment = Alignment(vertical="bottom", wrap_text=True)
+    for r in range(first_header_row, row):
+        for c in range(1, last_col + 1):
+            ws.cell(r, c).fill = HEAD_FILL
+    for c in range(1, last_col + 1):
+        ws.cell(first_header_row, c).border = Border(top=STRONG)
+        ws.cell(row - 1, c).border = Border(bottom=STRONG)
+
+    # body
+    for r in t["rows"]:
+        is_total = r["type"] == "total"
+        label = ws.cell(row, 1, r["label"])
+        label.font = Font(bold=is_total, color=MUTED if r["type"] == "missing" else INK,
+                          italic=r["type"] == "missing")
+        col = 2
+        for cell in r["cells"]:
+            if counts:
+                vals = []
+                if display in ("both", "n"):
+                    vals.append((cell["n"], num_fmt))
+                if display in ("both", "pct"):
+                    p = cell.get(pct)
+                    vals.append((None if p is None else round(p / 100.0, 8), pct_fmt))
+                for v, fmt in vals:
+                    c = ws.cell(row, col, v)
+                    c.number_format = fmt
+                    c.font = Font(bold=is_total, color=INK)
+                    col += 1
+            else:
+                v = cell.get("value")
+                c = ws.cell(row, col, v)
+                c.number_format = _stat_format(r, t, col - 2, v)
+                c.font = Font(bold=is_total, color=INK)
+                col += 1
+        if is_total:
+            for c in range(1, last_col + 1):
+                ws.cell(row, c).border = Border(top=THIN, bottom=STRONG)
+                ws.cell(row, c).fill = TOTAL_FILL
+        row += 1
+    if t["rows"] and t["rows"][-1]["type"] != "total":
+        for c in range(1, last_col + 1):
+            ws.cell(row - 1, c).border = Border(bottom=STRONG)
+
+    # notes, reading, tests
+    for note in t.get("notes", []):
+        ws.cell(row, 1, note).font = Font(color=MUTED, italic=True, size=9)
+        row += 1
+    if t.get("interpretation"):
+        row += 1
+        ws.cell(row, 1, "What this shows").font = Font(bold=True, color=ACCENT)
+        row += 1
+        for s in t["interpretation"]:
+            ws.cell(row, 1, f"• {s}").font = Font(color=INK)
+            row += 1
+    for res in t.get("test_results", []) or []:
+        row += 1
+        ws.cell(row, 1, res.get("name", "Test")).font = Font(bold=True, color=ACCENT)
+        row += 1
+        ws.cell(row, 1, test_line(res)).font = Font(color=MUTED)
+        row += 1
+        for s in res.get("interpretation", []):
+            ws.cell(row, 1, f"• {s}").font = Font(color=INK)
+            row += 1
+        for w in res.get("warnings", []):
+            ws.cell(row, 1, f"Note: {w}").font = Font(color="B45309", italic=True, size=9)
+            row += 1
+    return row - 1
+
+
+def test_line(res: dict) -> str:
+    parts = []
+    if res.get("statistic") is not None and res.get("statistic_label"):
+        parts.append(f"{res['statistic_label']} = {res['statistic']:.3f}")
+    if res.get("df") not in (None, ""):
+        parts.append(f"df = {res['df']}")
+    parts.append(pval(res.get("p")))
+    if res.get("effect") is not None and res.get("effect_label") and res.get("effect_label") != res.get("statistic_label"):
+        parts.append(f"{res['effect_label']} = {res['effect']:.3f}")
+    if res.get("spearman") is not None:
+        parts.append(f"Spearman ρ = {res['spearman']:.3f} ({pval(res.get('spearman_p'))})")
+    parts.append(f"N = {res.get('n', '')}")
+    return "   ·   ".join(parts)
+
+
+def _stat_format(row: dict, t: dict, j: int, v) -> str:
+    key = row.get("stat")
+    if key is None and t.get("stat_columns"):
+        cols = t["stat_columns"]
+        key = cols[j % len(cols)]
+    if key == "n":
+        return "#,##0" if not t.get("weighted") else "#,##0.0"
+    if key in ("r", "rho"):
+        return "0.000"
+    return "#,##0.00"
+
+
+def _print_setup(ws):
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.sheet_view.showGridLines = False
+
+
+def _fit_columns(ws):
+    _print_setup(ws)
+    widths: dict[int, int] = {}
+    for row in ws.iter_rows():
+        for c in row:
+            if c.value is None or c.coordinate in ws.merged_cells:
+                continue
+            text = str(c.value)
+            if c.column == 1 and (text.startswith("•") or text.startswith("Note:") or
+                                  text.startswith("Table ") or len(text) > 60):
+                continue  # long sentences may run across; don't widen the label column for them
+            widths[c.column] = max(widths.get(c.column, 0), min(len(text), 60))
+    for col, w in widths.items():
+        ws.column_dimensions[get_column_letter(col)].width = max(10, w + 2) if col > 1 else max(18, w + 2)
+
+
+def _sheet_name(text: str, used: set) -> str:
+    name = re.sub(r"[\[\]\*\?/\\:]", "", text).strip()[:31] or "Table"
+    base, k = name, 2
+    while name in used:
+        suffix = f" ({k})"
+        name = base[: 31 - len(suffix)] + suffix
+        k += 1
+    used.add(name)
+    return name

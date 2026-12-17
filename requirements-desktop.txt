@@ -1,0 +1,3 @@
+# What the installed Windows app needs (the release build adds PyInstaller).
+-r requirements.txt
+pywebview>=5.3

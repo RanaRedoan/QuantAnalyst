@@ -1,0 +1,106 @@
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats as st
+
+from quantanalyst import export, stats, tables
+from quantanalyst.data import Dataset
+
+
+def small():
+    df = pd.DataFrame({
+        "sex": [1, 1, 2, 2, 2, 1, 2, np.nan],
+        "area": ["U", "R", "U", "U", "R", "R", "U", "U"],
+        "income": [10, 20, 30, 40, 50, 60, 70, 80],
+        "w": [1, 2, 1, 1, 1, 1, 1, 1],
+    })
+    return Dataset(df, "t", value_labels={"sex": {1: "Male", 2: "Female"}})
+
+
+def test_frequency_counts_and_percent():
+    t = tables.build(small(), ["sex"])[0]
+    assert t["kind"] == "frequency"
+    male, female, total = t["rows"]
+    assert (male["cells"][0]["n"], female["cells"][0]["n"], total["cells"][0]["n"]) == (3, 4, 7)
+    assert male["cells"][0]["c"] == pytest.approx(300 / 7)
+    assert "1 missing answer not shown." in t["notes"]
+    assert t["interpretation"]
+
+
+def test_show_missing_row():
+    t = tables.build(small(), ["sex"], show_missing=True)[0]
+    assert t["rows"][-2]["type"] == "missing" and t["rows"][-1]["cells"][0]["n"] == 8
+
+
+def test_crosstab_percentages():
+    t = tables.build(small(), ["sex"], ["area"])[0]
+    # leaves: Total, R, U
+    male = t["rows"][0]["cells"]
+    assert [c["n"] for c in male] == [3, 2, 1]
+    assert male[1]["c"] == pytest.approx(100 * 2 / 3)       # of the R column
+    assert male[1]["r"] == pytest.approx(100 * 2 / 3)       # of the Male row
+    assert male[1]["t"] == pytest.approx(100 * 2 / 7)
+    assert t["tests"][0]["test"] == "chi2"
+
+
+def test_weighted_counts():
+    ds = small()
+    ds.set_weight("w")
+    t = tables.build(ds, ["sex"])[0]
+    assert t["rows"][0]["cells"][0]["n"] == 4  # the first man counts twice
+
+
+def test_nested_columns(sample):
+    t = tables.build(sample, ["owns_phone"], ["district", "sex"], nested=True)[0]
+    assert len(t["groups"]) == 1 + 4 * 2
+    total = t["rows"][-1]["cells"]
+    assert sum(c["n"] for c in total[1:]) == total[0]["n"]
+
+
+def test_side_by_side_groups(sample):
+    t = tables.build(sample, ["satisfaction"], ["area", "district"])[0]
+    assert t["groups"] == [0, 1, 1, 2, 2, 2, 2]
+    for c in t["rows"][-1]["cells"]:
+        assert c["c"] == pytest.approx(100)
+
+
+def test_numeric_summary_and_by_rows(sample):
+    s = tables.build(sample, ["income"], ["area"])[0]
+    assert s["kind"] == "summary"
+    mean = next(r for r in s["rows"] if r["stat"] == "mean")["cells"][0]["value"]
+    assert mean == pytest.approx(sample.df["income"].mean())
+    b = tables.build(sample, ["area"], ["income"])[0]
+    assert b["kind"] == "summary_by"
+    c = tables.build(sample, ["income"], ["age"])[0]
+    assert c["kind"] == "correlation"
+
+
+def test_tests_match_scipy(sample):
+    res = stats.run(sample, "chi2", "satisfaction", "area")
+    tab = pd.crosstab(sample.df["satisfaction"], sample.df["area"])
+    chi2, p, _, _ = st.chi2_contingency(tab, correction=False)
+    assert res["p"] == pytest.approx(p) and res["statistic"] == pytest.approx(chi2)
+    res = stats.run(sample, "ttest", "income", "area")
+    x = sample.df.dropna(subset=["income"])
+    p = st.ttest_ind(x[x.area == 1].income, x[x.area == 2].income, equal_var=False).pvalue
+    assert res["p"] == pytest.approx(p)
+    assert res["interpretation"][0].startswith("The result is statistically significant")
+
+
+def test_fisher_for_small_2x2():
+    df = pd.DataFrame({"a": [1, 1, 1, 2, 2, 2], "b": [1, 1, 2, 2, 2, 2]})
+    res = stats.run(Dataset(df, "t"), "chi2", "a", "b")
+    assert res["test"] == "fisher"
+
+
+def test_export_both_layouts(sample, tmp_path):
+    import openpyxl
+
+    ts = tables.build(sample, ["sex", "income"], ["area"])
+    ts[0]["test_results"] = [stats.run(sample, "chi2", "sex", "area")]
+    for layout in ("sheets", "single"):
+        out = tmp_path / f"{layout}.xlsx"
+        export.write(out, ts, layout=layout, dataset_name="Sample")
+        wb = openpyxl.load_workbook(out)
+        assert wb.sheetnames[0] == "Contents"
+        assert len(wb.sheetnames) == (3 if layout == "sheets" else 2)

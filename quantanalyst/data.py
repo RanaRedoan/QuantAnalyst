@@ -1,0 +1,418 @@
+"""Reading data files and describing their variables.
+
+A Dataset keeps the values exactly as stored in the file (codes such as 1, 2) and, next to
+them, what each variable is called and what its codes mean (value labels such as 1 = Male).
+"""
+from __future__ import annotations
+
+import csv
+import io
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+# Extensions the app can open, grouped for the "Open file" dialog and the welcome screen.
+FORMATS = {
+    "Excel": [".xlsx", ".xlsm", ".xls"],
+    "CSV / text": [".csv", ".tsv", ".txt"],
+    "Stata": [".dta"],
+    "SPSS": [".sav", ".zsav", ".por"],
+    "SAS": [".sas7bdat", ".xpt"],
+    "OpenDocument": [".ods"],
+    "JSON": [".json"],
+}
+EXTENSIONS = [ext for group in FORMATS.values() for ext in group]
+EXCEL_LIKE = {".xlsx", ".xlsm", ".xls", ".ods"}
+
+KINDS = ("categorical", "numeric", "text", "date")
+KIND_NAMES = {"categorical": "Categories", "numeric": "Numbers", "text": "Text", "date": "Date"}
+
+# A numeric variable with at most this many different whole-number values is treated as
+# categories (e.g. 1-5 ratings, 0/1 answers) unless the user says otherwise.
+MAX_CODES_AS_CATEGORIES = 12
+# A text variable with more different answers than this is open-ended text, not categories.
+MAX_TEXT_CATEGORIES = 60
+
+
+class DataError(Exception):
+    """A problem with the file that the user can understand and fix."""
+
+
+@dataclass
+class Variable:
+    name: str
+    label: str = ""
+    kind: str = "categorical"
+    detected_kind: str = "categorical"
+    value_labels: dict = field(default_factory=dict)
+    dtype: str = ""
+    n_missing: int = 0
+    n_unique: int = 0
+
+    @property
+    def title(self) -> str:
+        return self.label or self.name
+
+    def as_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "label": self.label,
+            "title": self.title,
+            "kind": self.kind,
+            "detected_kind": self.detected_kind,
+            "kind_name": KIND_NAMES[self.kind],
+            "has_value_labels": bool(self.value_labels),
+            "n_missing": self.n_missing,
+            "n_unique": self.n_unique,
+        }
+
+
+class Dataset:
+    def __init__(self, df: pd.DataFrame, name: str, path: str = "",
+                 variable_labels: dict | None = None, value_labels: dict | None = None,
+                 file_label: str = ""):
+        df = df.copy()
+        df.columns = _unique_names([str(c) for c in df.columns])
+        df = df.reset_index(drop=True)
+        self.df = df
+        self.name = name
+        self.path = path
+        self.file_label = file_label
+        self.weight: str | None = None
+        variable_labels = variable_labels or {}
+        value_labels = value_labels or {}
+        self.variables: dict[str, Variable] = {}
+        for col in df.columns:
+            s = df[col]
+            labels = _clean_value_labels(value_labels.get(col) or {}, s)
+            kind = detect_kind(s, labels)
+            self.variables[col] = Variable(
+                name=col,
+                label=str(variable_labels.get(col) or "").strip(),
+                kind=kind,
+                detected_kind=kind,
+                value_labels=labels,
+                dtype=str(s.dtype),
+                n_missing=int(s.isna().sum()),
+                n_unique=int(s.nunique(dropna=True)),
+            )
+
+    # ---- facts -------------------------------------------------------------------------
+    @property
+    def n_rows(self) -> int:
+        return len(self.df)
+
+    @property
+    def n_cols(self) -> int:
+        return self.df.shape[1]
+
+    def var(self, name: str) -> Variable:
+        try:
+            return self.variables[name]
+        except KeyError:
+            raise DataError(f"There is no variable called “{name}”.") from None
+
+    def info(self) -> dict:
+        return {
+            "name": self.name,
+            "path": self.path,
+            "file_label": self.file_label,
+            "n_rows": self.n_rows,
+            "n_cols": self.n_cols,
+            "weight": self.weight,
+            "variables": [v.as_dict() for v in self.variables.values()],
+        }
+
+    def set_kind(self, name: str, kind: str):
+        if kind not in KINDS:
+            raise DataError(f"Unknown variable type “{kind}”.")
+        v = self.var(name)
+        if kind == "numeric" and not is_numeric(self.df[name]):
+            raise DataError(f"“{v.title}” contains text, so it can't be treated as numbers.")
+        v.kind = kind
+
+    def set_weight(self, name: str | None):
+        if name:
+            v = self.var(name)
+            s = self.df[name]
+            if not is_numeric(s):
+                raise DataError(f"“{v.title}” is not numeric, so it can't be used as a weight.")
+            if (s.dropna() < 0).any():
+                raise DataError(f"“{v.title}” has negative values, so it can't be used as a weight.")
+        self.weight = name or None
+
+    def weights(self) -> pd.Series:
+        """One weight per row: the weight variable (missing counts as 0), or 1 for everyone."""
+        if self.weight:
+            return pd.to_numeric(self.df[self.weight], errors="coerce").fillna(0.0).astype(float)
+        return pd.Series(1.0, index=self.df.index)
+
+    # ---- showing values ----------------------------------------------------------------
+    def value_text(self, name: str, value, use_labels: bool = True) -> str:
+        if _is_missing(value):
+            return ""
+        v = self.variables[name]
+        if use_labels and v.value_labels:
+            key = _label_key(value)
+            if key in v.value_labels:
+                return v.value_labels[key]
+        return format_value(value)
+
+    def rows(self, start: int, count: int, use_labels: bool = True) -> list[list[str]]:
+        part = self.df.iloc[start:start + count]
+        out = []
+        cols = list(self.df.columns)
+        columns = [part[c].tolist() for c in cols]
+        for i in range(len(part)):
+            out.append([self.value_text(c, columns[j][i], use_labels) for j, c in enumerate(cols)])
+        return out
+
+    def categories(self, name: str) -> list[tuple[object, str]]:
+        """The categories of a variable in a sensible order: (stored value, text to show).
+        Labelled codes that nobody chose are included, so tables show them with 0."""
+        v = self.var(name)
+        s = self.df[name].dropna()
+        values = list(pd.unique(s))
+        if v.value_labels and is_numeric(self.df[name]):
+            seen = {_label_key(x) for x in values}
+            for code in v.value_labels:
+                if code not in seen and isinstance(code, (int, float)):
+                    values.append(code)
+        values = _sorted_values(values)
+        result, seen = [], set()
+        for x in values:
+            k = _label_key(x)
+            if k in seen:
+                continue
+            seen.add(k)
+            result.append((x, self.value_text(name, x)))
+        return result
+
+    def keys(self, name: str) -> pd.Series:
+        """The variable's values as hashable keys that match categories() (NaN for missing)."""
+        s = self.df[name]
+        return s.map(lambda x: np.nan if _is_missing(x) else _label_key(x))
+
+    def numbers(self, name: str) -> pd.Series:
+        return pd.to_numeric(self.df[name], errors="coerce").astype(float)
+
+
+# ---- reading files -----------------------------------------------------------------------
+def excel_sheets(path: str | Path) -> list[str]:
+    path = Path(path)
+    if path.suffix.lower() not in EXCEL_LIKE:
+        return []
+    try:
+        with pd.ExcelFile(path) as xf:
+            return [str(s) for s in xf.sheet_names]
+    except ImportError as e:
+        raise DataError(_missing_reader(path)) from e
+    except Exception as e:  # noqa: BLE001 — any reader error means the file can't be opened
+        raise DataError(f"This Excel file could not be opened ({e}).") from e
+
+
+def load(path: str | Path, sheet: str | None = None, display_name: str | None = None) -> Dataset:
+    path = Path(path)
+    ext = path.suffix.lower()
+    name = display_name or path.name
+    if ext not in EXTENSIONS:
+        raise DataError(f"“{path.suffix or path.name}” files are not supported. "
+                        f"Open one of: {', '.join(EXTENSIONS)}.")
+    if not path.exists():
+        raise DataError("The file could not be found.")
+    try:
+        if ext in (".dta", ".sav", ".zsav", ".por", ".sas7bdat", ".xpt"):
+            return _load_readstat(path, ext, name)
+        if ext in EXCEL_LIKE:
+            df = pd.read_excel(path, sheet_name=sheet or 0)
+            df = _tidy_frame(df)
+            shown = f"{name} · {sheet}" if sheet else name
+            return Dataset(df, shown, str(path))
+        if ext in (".csv", ".tsv", ".txt"):
+            return Dataset(_tidy_frame(_read_text_table(path, ext)), name, str(path))
+        if ext == ".json":
+            try:
+                df = pd.read_json(path)
+            except ValueError:
+                df = pd.read_json(path, lines=True)
+            return Dataset(_tidy_frame(df), name, str(path))
+    except DataError:
+        raise
+    except ImportError as e:
+        raise DataError(_missing_reader(path)) from e
+    except Exception as e:  # noqa: BLE001
+        raise DataError(f"The file could not be read. It may be damaged or not really a "
+                        f"{ext} file. ({type(e).__name__}: {e})") from e
+    raise DataError("Unsupported file type.")
+
+
+def _missing_reader(path: Path) -> str:
+    return f"Reading {path.suffix} files needs an extra component that is not installed."
+
+
+def _load_readstat(path: Path, ext: str, name: str) -> Dataset:
+    import pyreadstat
+
+    readers = {
+        ".dta": pyreadstat.read_dta,
+        ".sav": pyreadstat.read_sav,
+        ".zsav": pyreadstat.read_sav,
+        ".por": pyreadstat.read_por,
+        ".sas7bdat": pyreadstat.read_sas7bdat,
+        ".xpt": pyreadstat.read_xport,
+    }
+    kwargs = {}
+    if ext in (".dta", ".sav", ".zsav", ".por"):
+        kwargs["apply_value_formats"] = False
+    df, meta = readers[ext](str(path), **kwargs)
+    labels = dict(zip(meta.column_names, meta.column_labels or [None] * len(meta.column_names)))
+    value_labels = dict(getattr(meta, "variable_value_labels", {}) or {})
+    return Dataset(df, name, str(path), variable_labels=labels, value_labels=value_labels,
+                   file_label=getattr(meta, "file_label", "") or "")
+
+
+def _read_text_table(path: Path, ext: str) -> pd.DataFrame:
+    raw = path.read_bytes()
+    text = None
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        raise DataError("The text encoding of this file was not recognised.")
+    if ext == ".tsv":
+        sep = "\t"
+    else:
+        sample = text[:20000]
+        try:
+            sep = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
+        except csv.Error:
+            sep = ","
+    return pd.read_csv(io.StringIO(text), sep=sep, low_memory=False)
+
+
+def _tidy_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop completely empty rows and columns that spreadsheets often carry."""
+    df = df.dropna(how="all")
+    empty_unnamed = [c for c in df.columns
+                     if str(c).startswith("Unnamed:") and df[c].isna().all()]
+    df = df.drop(columns=empty_unnamed)
+    # Text columns: strip spaces, treat empty strings as missing
+    for c in df.columns:
+        if df[c].dtype == object or pd.api.types.is_string_dtype(df[c]):
+            s = df[c]
+            if s.map(lambda x: isinstance(x, str) or _is_missing(x)).all():
+                s = s.map(lambda x: x.strip() if isinstance(x, str) else x)
+                s = s.replace("", np.nan)
+                df[c] = s
+    return df
+
+
+# ---- describing variables ----------------------------------------------------------------
+def is_numeric(s: pd.Series) -> bool:
+    return pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s)
+
+
+def detect_kind(s: pd.Series, value_labels: dict) -> str:
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return "date"
+    if value_labels or pd.api.types.is_bool_dtype(s):
+        return "categorical"
+    nonmissing = s.dropna()
+    if is_numeric(s):
+        if nonmissing.empty:
+            return "numeric"
+        uniq = pd.unique(nonmissing)
+        whole = np.all(np.mod(uniq.astype(float), 1) == 0)
+        if whole and len(uniq) <= MAX_CODES_AS_CATEGORIES:
+            return "categorical"
+        return "numeric"
+    if nonmissing.map(lambda x: hasattr(x, "year") and hasattr(x, "month")).all() and len(nonmissing):
+        return "date"
+    n_unique = nonmissing.nunique()
+    if n_unique <= MAX_TEXT_CATEGORIES or n_unique <= 0.05 * max(len(nonmissing), 1):
+        return "categorical"
+    return "text"
+
+
+def format_value(value) -> str:
+    if _is_missing(value):
+        return ""
+    if isinstance(value, (bool, np.bool_)):
+        return "Yes" if value else "No"
+    if isinstance(value, (int, np.integer)):
+        return str(int(value))
+    if isinstance(value, (float, np.floating)):
+        f = float(value)
+        if f.is_integer() and abs(f) < 1e15:
+            return str(int(f))
+        return f"{f:.6g}" if abs(f) >= 1e-4 else f"{f:.4g}"
+    if hasattr(value, "strftime"):
+        try:
+            if getattr(value, "hour", 0) == 0 and getattr(value, "minute", 0) == 0:
+                return value.strftime("%Y-%m-%d")
+            return value.strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            return str(value)
+    return str(value)
+
+
+def _is_missing(value) -> bool:
+    if value is None or value is pd.NA or value is pd.NaT:
+        return True
+    try:
+        return isinstance(value, float) and math.isnan(value)
+    except TypeError:
+        return False
+
+
+def _label_key(value):
+    """Turn 1, 1.0 and np.int64(1) into the same key so labels and categories match."""
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        f = float(value)
+        return int(f) if f.is_integer() else f
+    if isinstance(value, str):
+        return value
+    if hasattr(value, "isoformat"):
+        return format_value(value)
+    return str(value)
+
+
+def _clean_value_labels(labels: dict, s: pd.Series) -> dict:
+    out = {}
+    for k, v in labels.items():
+        if _is_missing(k) or v is None:
+            continue
+        out[_label_key(k)] = str(v)
+    return out
+
+
+def _sorted_values(values: list) -> list:
+    nums = [v for v in values if isinstance(v, (int, float, np.integer, np.floating, bool, np.bool_))]
+    others = [v for v in values if v not in nums]
+    nums.sort(key=float)
+    others.sort(key=lambda x: format_value(x).lower())
+    return nums + others
+
+
+def _unique_names(names: list[str]) -> list[str]:
+    seen: dict[str, int] = {}
+    out = []
+    for n in names:
+        n = n.strip() or "unnamed"
+        if n in seen:
+            seen[n] += 1
+            n = f"{n}_{seen[n]}"
+        else:
+            seen[n] = 0
+        out.append(n)
+    return out
