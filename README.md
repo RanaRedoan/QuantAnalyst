@@ -21,6 +21,7 @@ A Windows app that makes survey and spreadsheet analysis easy for everyone. Open
 - **Plain-language explanations** under every table and test, for example "Owns a smartphone and Area of residence are related: the differences you see in the table are unlikely to be due to chance alone."
 - **Survey weights**: pick a weight variable and all tables are weighted.
 - **Excel export** with one sheet per table (and a linked contents sheet) or all tables on one sheet, including the explanations and any tests you ran.
+- **Updates itself**: shows when a new version is out and installs it in one click.
 - **A built-in sample survey**, so new users can try every feature straight away.
 
 ## Privacy

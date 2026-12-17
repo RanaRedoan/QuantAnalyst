@@ -169,6 +169,40 @@ def create_app(state: State | None = None) -> Flask:
         d.remove_mr_set(name)
         return jsonify(dataset=d.info())
 
+    # ---- updates -------------------------------------------------------------------------
+    @app.get("/api/update/check")
+    def update_check():
+        from . import updater
+
+        if request.args.get("force"):
+            updater.forget()
+        return jsonify(updater.check())
+
+    @app.post("/api/update/later")
+    def update_later():
+        from . import updater
+
+        updater.snooze((request.get_json(force=True) or {}).get("version", ""))
+        return jsonify(ok=True)
+
+    @app.post("/api/update/start")
+    def update_start():
+        from . import updater
+
+        return jsonify(updater.start_download())
+
+    @app.get("/api/update/status")
+    def update_status():
+        from . import updater
+
+        return jsonify(updater.status())
+
+    @app.post("/api/update/install")
+    def update_install():
+        from . import updater
+
+        return jsonify(updater.install())
+
     @app.post("/api/weight")
     def weight():
         d = ds()

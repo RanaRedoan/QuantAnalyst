@@ -95,6 +95,69 @@ async function start() {
   } catch (e) { fail(e); }
   wireGlobal();
   render();
+  setTimeout(() => checkUpdate(false), 1200);
+}
+
+// ---------------------------------------------------------------- updates
+let UPDATE = null;
+async function checkUpdate(force) {
+  try {
+    UPDATE = await api("/api/update/check" + (force ? "?force=1" : ""));
+  } catch (e) { if (force) fail(e); return; }
+  const btn = $("#update-btn");
+  btn.hidden = !UPDATE.update;
+  btn.onclick = updateDialog;
+  if (UPDATE.update && (!UPDATE.snoozed || force)) updateDialog();
+  else if (force && !UPDATE.update) toast(`You have the latest version (${UPDATE.current}).`);
+}
+
+function updateDialog() {
+  const u = UPDATE;
+  if (!u || !u.update) return;
+  const notes = (u.notes || []).length ? `<ul class="update-notes">${u.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+  modal(`
+    <h3>QuantAnalyst ${esc(u.version)} is available</h3>
+    <p>You have version ${esc(u.current)}. ${u.can_install ? "Updating takes about a minute. The app closes and opens again by itself; your data files are not touched." : "Download the new installer from the release page and run it."}</p>
+    ${notes ? `<div class="field"><label>What's new</label>${notes}</div>` : ""}
+    <div id="update-progress" hidden><div class="progress"><div id="update-bar"></div></div><p class="muted" id="update-text" style="margin:8px 0 0"></p></div>
+    <div class="actions" id="update-actions">
+      <button class="btn" id="update-later">Later</button>
+      ${u.can_install ? `<button class="btn btn-primary" id="update-now">Update now</button>`
+        : `<button class="btn btn-primary" id="update-page">Open download page</button>`}
+    </div>`,
+  (m) => {
+    $("#update-later", m).onclick = () => { api("/api/update/later", { version: u.version }).catch(() => {}); closeModal(); };
+    $("#update-page", m) && ($("#update-page", m).onclick = () => {
+      if (desktop()) window.pywebview.api.open_url(u.url); else window.open(u.url, "_blank");
+      closeModal();
+    });
+    $("#update-now", m) && ($("#update-now", m).onclick = () => runUpdate(m));
+  });
+}
+
+async function runUpdate(m) {
+  $("#update-actions", m).hidden = true;
+  $("#update-progress", m).hidden = false;
+  const text = $("#update-text", m), bar = $("#update-bar", m);
+  try {
+    let st = await api("/api/update/start", {});
+    while (st.state === "downloading") {
+      bar.style.width = (st.percent || 2) + "%";
+      text.textContent = `Downloading the update… ${st.percent || 0}%`;
+      await new Promise((r) => setTimeout(r, 500));
+      st = await api("/api/update/status");
+    }
+    if (st.state !== "ready") throw new Error(st.error || "The download did not finish.");
+    bar.style.width = "100%";
+    text.textContent = "Installing. QuantAnalyst will close and open again in a moment…";
+    const res = await api("/api/update/install", {});
+    if (!res.ok) throw new Error(res.error || "The update could not start.");
+  } catch (e) {
+    text.textContent = "";
+    $("#update-progress", m).hidden = true;
+    $("#update-actions", m).hidden = false;
+    fail(e);
+  }
 }
 
 function wireResizers() {
@@ -257,14 +320,16 @@ function renderWelcome() {
       <div class="formats">${fmts.map(([k, v]) => `<span class="chip-fmt" title="${esc(v.join(", "))}">${esc(k)}</span>`).join("")}</div>
     </div>
     <div class="or-sample">New here? <button class="link" id="try-sample">Try it with a sample survey</button></div>
-    <div class="steps">
+    <div class="steps" id="steps">
       <div class="step"><b><span class="n">1</span>Open your data</b><span>Excel, CSV, Stata, SPSS and more. Labels like 1 = Male are read for you.</span></div>
       <div class="step"><b><span class="n">2</span>Pick questions</b><span>Click a question for its frequency table. Add a second one to cross them.</span></div>
       <div class="step"><b><span class="n">3</span>Read and export</b><span>Every table comes with a suggested test and a plain explanation. Export to Excel.</span></div>
     </div>
+    <div class="version-line">Version ${esc(S.info?.version || "")} · <button class="link" id="check-updates">Check for updates</button></div>
   </div></div>`;
   $("#welcome-open").onclick = openFile;
   $("#try-sample").onclick = loadSample;
+  $("#check-updates").onclick = () => checkUpdate(true);
   const dz = $("#dropzone");
   dz.ondragover = () => dz.classList.add("over");
   dz.ondragleave = () => dz.classList.remove("over");
