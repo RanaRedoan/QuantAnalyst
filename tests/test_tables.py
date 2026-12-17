@@ -132,7 +132,7 @@ def test_multiple_response_counted_like_mrtab():
     name = ds.add_mr_set(["C12_1", "C12_2", "C12_98"], stem="C12")
     assert name == "$C12"
     s = ds.mr_sets["$C12"]
-    assert s["title"].startswith("C12: Which")
+    assert s["title"].startswith("Which") and s["parent"] == "C12"  # the question's own variable
     t = tables.build(ds, ["$C12"])[0]
     assert t["chart"]["type"] in ("bar", "column") and "pie" not in t["chart"]["options"]  # % of cases add up to more than 100
     assert t["kind"] == "mr"
@@ -344,3 +344,35 @@ def test_chart_type_follows_the_data_and_can_change(sample, tmp_path):
     import openpyxl
     ws = openpyxl.load_workbook(path).worksheets[-1]
     assert not any(str(c.value).startswith("By ") for c in ws["B"] if c.value)  # no "By …" line
+
+
+def test_question_of_a_multiple_response_set_comes_from_its_own_variable(tmp_path):
+    from quantanalyst import project
+    from quantanalyst.data import DataError
+
+    ds = mr_data()
+    ds.variables["sex"].label = "Which keyboards (asked again)?"
+    name = ds.add_mr_set(["C12_1", "C12_2"])           # stem C12 is a variable: its label is the question
+    assert ds.mr_sets[name]["parent"] == "C12" and ds.mr_sets[name]["title"] == "Which keyboards do you use?"
+    other = ds.add_mr_set(["C12_1", "C12_98"], parent="sex")   # chosen by hand
+    assert ds.mr_sets[other]["title"] == "Which keyboards (asked again)?"
+    typed = ds.add_mr_set(["C12_2", "C12_98"], parent="C12", title="My own words")
+    assert ds.mr_sets[typed]["title"] == "My own words" and ds.mr_info(typed)["parent"] == "C12"
+    with pytest.raises(DataError):
+        ds.add_mr_set(["C12_1", "C12_2"], parent="nope")
+    again = mr_data()
+    again.variables["sex"].label = "Which keyboards (asked again)?"
+    project.apply(again, project.loads(project.dumps(ds, {})))   # saved in a project and reopened
+    assert sorted(s["parent"] for s in again.mr_sets.values()) == ["C12", "C12", "sex"]
+
+
+def test_empty_text_answers_are_missing_not_a_chosen_option():
+    # Stata saves an unanswered "Other, specify" as "": it must not look like an option everyone chose
+    df = pd.DataFrame({"b2_oth": pd.Series([""] * 9 + ["Mobile bank"], dtype="str"),
+                       "b2_1": [1, 0] * 5})
+    ds = Dataset(df, "t")
+    v = ds.var("b2_oth")
+    assert v.n_missing == 9 and v.counted == "__any__"  # only the one real answer counts
+    assert int(ds.selected("b2_oth").sum()) == 1
+    empty = Dataset(pd.DataFrame({"x_oth": pd.Series([""] * 5, dtype="str")}), "t")
+    assert empty.var("x_oth").counted is None

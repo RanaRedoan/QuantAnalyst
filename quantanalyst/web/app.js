@@ -753,7 +753,7 @@ function sidebarItems() {
   const q = S.search.trim().toLowerCase();
   const match = (v) => !q || v.name.toLowerCase().includes(q) || v.label.toLowerCase().includes(q);
   const memberOf = {};
-  const setVars = (m) => (m.source ? [m.source] : []).concat(m.members);
+  const setVars = (m) => (m.source ? [m.source] : m.parent ? [m.parent] : []).concat(m.members);
   for (const m of S.ds.mr_sets || []) setVars(m).forEach((x) => { memberOf[x] = m; });
   const items = [], placed = new Set();
   let shown = 0;
@@ -766,7 +766,7 @@ function sidebarItems() {
       if (hitSet || hitMembers.length) {
         items.push({ type: "mr", m });
         const open = S.expanded.has(m.name) || (q && hitMembers.length);
-        if (open) (hitSet && !hitMembers.length ? setVars(m).map(varByName) : hitMembers).forEach((x) => { items.push({ type: "var", v: x, child: true, set: m.name, source: x.name === m.source }); shown++; });
+        if (open) (hitSet && !hitMembers.length ? setVars(m).map(varByName) : hitMembers).forEach((x) => { items.push({ type: "var", v: x, child: true, set: m.name, source: x.name === (m.source || m.parent) }); shown++; });
       }
     }
     if (m) continue;
@@ -925,8 +925,44 @@ async function makeSplit(source, title = "") {
   } catch (e) { fail(e); }
 }
 
-async function makeSet(members, title) {
-  const res = await api("/api/mrset", { members, title });
+// The question of a select-all set lives in its own variable (b2 for options b2_1, b2_2 …), often
+// the answer string that survey tools save next to the options. Suggest it from the common stem.
+function guessParent(members) {
+  if (members.length < 2) return "";
+  let common = members[0];
+  for (const m of members.slice(1)) while (common && !m.startsWith(common)) common = common.slice(0, -1);
+  const stem = common.replace(/[_.\-]+$/, "");
+  return stem && varByName(stem) && !members.includes(stem) ? stem : "";
+}
+const parentTitle = (name) => { const v = varByName(name); return v ? v.label || v.name : ""; };
+
+function parentFieldHTML(members, parent) {
+  const suggested = guessParent(members);
+  const others = S.ds.variables.filter((v) => !members.includes(v.name) && v.name !== suggested);
+  const opt = (v, tag) => `<option value="${esc(v.name)}" ${v.name === parent ? "selected" : ""}>${esc(v.name)}${v.label ? ": " + esc(clip(v.label, 70)) : ""}${tag}</option>`;
+  return `<div class="field"><label for="mr-parent">Question from variable</label>
+    <select id="mr-parent" class="select" title="The variable that holds the question itself, e.g. b2 for b2_1, b2_2 …">
+      <option value="" ${!parent ? "selected" : ""}>None: type the question below</option>
+      ${suggested ? opt(varByName(suggested), " (suggested)") : ""}
+      ${others.map((v) => opt(v, "")).join("")}</select>
+    <div class="hint">Its label becomes the question of the table. You can still change the words below.</div></div>`;
+}
+
+// keeps the parent picker and the question box in step: picking a variable fills in its label,
+// unless the user has typed their own words
+function wireParent(m, state) {
+  const sel = $("#mr-parent", m), box = $("#mr-title", m);
+  if (!sel || !box) return;
+  box.value = state.title;
+  sel.onchange = () => {
+    state.parent = sel.value; state.parentTouched = true;
+    if (!state.titleTouched) { state.title = parentTitle(sel.value); box.value = state.title; }
+  };
+  box.oninput = () => { state.title = box.value; state.titleTouched = box.value.trim() !== ""; };
+}
+
+async function makeSet(members, title, parent = "") {
+  const res = await api("/api/mrset", { members, title, parent });
   S.ds = res.dataset;
   const first = S.rows.findIndex((n) => members.includes(n));
   S.rows = S.rows.filter((n) => !members.includes(n));
@@ -941,15 +977,19 @@ function combineDialog(members) {
   const vars = members.map(varByName);
   modal(dlg("Combine as multiple response", `
     <p>Use this when these ${members.length} yes/no variables are the options of one “select all that apply” question. You get one table, like Stata's mrtab: how many people chose each option.</p>
+    ${parentFieldHTML(members, guessParent(members))}
     <div class="field"><label for="mr-title">Question</label>
       <input id="mr-title" class="input" placeholder="e.g. Which keyboards do you use?"></div>
     <div class="field"><label>Options (${members.length})</label>
       <div class="pick-list" style="height:auto;max-height:180px">${vars.map((v) => `<div class="pick"><span></span><span class="vn">${esc(v.name)}</span><span class="vl">${esc(v.label)}</span></div>`).join("")}</div></div>`,
   `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="mr-ok">Combine</button>`),
   (m) => {
+    const p0 = guessParent(members);
+    const state = { parent: p0, title: parentTitle(p0), titleTouched: false };
+    wireParent(m, state);
     $("#mr-title", m).focus();
     $("#mr-ok", m).onclick = async () => {
-      try { await makeSet(members, $("#mr-title", m).value); closeModal(); } catch (e) { fail(e); }
+      try { await makeSet(members, state.title, state.parent); closeModal(); } catch (e) { fail(e); }
     };
   });
 }
@@ -961,6 +1001,9 @@ function mrDialog(tab = "dummies") {
   const sets = S.ds.mr_sets || [];
   const picked = new Set([...S.checked].filter((n) => varByName(n)?.binary));
   let filter = "", source = codeVars[0]?.name || "";
+  const ordered = () => S.ds.variables.map((v) => v.name).filter((n) => picked.has(n)); // file order
+  const pstate = { parent: guessParent(ordered()), title: "", titleTouched: false, parentTouched: false };
+  pstate.title = parentTitle(pstate.parent);
   const body = () => {
     if (tab === "dummies") {
       const q = filter.trim().toLowerCase();
@@ -971,6 +1014,7 @@ function mrDialog(tab = "dummies") {
         <div class="pick-list" id="mr-list">${shown.length ? shown.map((v) => `
           <label class="pick ${picked.has(v.name) ? "on" : ""}"><input type="checkbox" data-pick="${esc(v.name)}" ${picked.has(v.name) ? "checked" : ""}><span class="vn">${esc(v.name)}</span><span class="vl">${esc(v.label)}</span></label>`).join("")
           : `<div class="empty-list">${bins.length ? "No yes/no variable matches." : "This file has no yes/no (0/1) variables."}</div>`}</div>
+        ${parentFieldHTML(ordered(), pstate.parent)}
         <div class="field"><label for="mr-title">Question</label><input id="mr-title" class="input" placeholder="e.g. Sources of income (select all that apply)"></div>`;
     }
     if (tab === "split") {
@@ -996,7 +1040,19 @@ function mrDialog(tab = "dummies") {
     $(".actions", m).innerHTML = actions();
     wire(m);
   };
-  const count = (m) => { const c = $("#mr-count", m); if (c && tab === "dummies") c.textContent = `${picked.size} ticked`; };
+  const count = (m) => {
+    const c = $("#mr-count", m); if (c && tab === "dummies") c.textContent = `${picked.size} ticked`;
+    // follow the ticks with the suggested question, until the user picks one
+    if (tab === "dummies" && !pstate.parentTouched) {
+      const g = guessParent(ordered());
+      if (g !== pstate.parent) {
+        pstate.parent = g;
+        if (!pstate.titleTouched) pstate.title = parentTitle(g);
+        const f = $("#mr-parent", m)?.closest(".field");
+        if (f) { f.outerHTML = parentFieldHTML(ordered(), g); wireParent(m, pstate); }
+      }
+    }
+  };
   const wire = (m) => {
     m.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { tab = b.dataset.tab; draw(m); });
     const f = $("#mr-filter", m);
@@ -1013,6 +1069,7 @@ function mrDialog(tab = "dummies") {
     });
     m.querySelectorAll("input[name=mr-src]").forEach((r) => r.onchange = () => { source = r.value; m.querySelectorAll(".pick").forEach((p) => p.classList.toggle("on", p.contains(r))); });
     m.querySelectorAll("[data-remove-set]").forEach((b) => b.onclick = async () => { closeModal(); await ungroupMR(b.dataset.removeSet); });
+    if (tab === "dummies") wireParent(m, pstate);
     count(m);
     $("#mr-ok", m) && ($("#mr-ok", m).onclick = async () => {
       const title = $("#mr-title", m)?.value || "";
@@ -1020,7 +1077,7 @@ function mrDialog(tab = "dummies") {
         if (tab === "split") { if (!source) return; closeModal(); await makeSplit(source, title); return; }
         const members = S.ds.variables.map((v) => v.name).filter((n) => picked.has(n)); // file order
         if (members.length < 2) return toast("Tick at least two variables.", "error");
-        await makeSet(members, title); closeModal();
+        await makeSet(members, title, pstate.parent); closeModal();
       } catch (e) { fail(e); }
     });
   };

@@ -237,8 +237,12 @@ class Dataset:
             self.hidden.discard(new)
 
     # ---- multiple response sets ---------------------------------------------------------
-    def add_mr_set(self, members: list[str], title: str = "", stem: str = "") -> str:
-        """Group yes/no variables that are the options of one select-all-that-apply question."""
+    def add_mr_set(self, members: list[str], title: str = "", stem: str = "", parent: str = "") -> str:
+        """Group yes/no variables that are the options of one select-all-that-apply question.
+
+        parent: the question's own variable (b2 for options b2_1, b2_2 …), usually the answer string
+        that survey tools save next to the options. Its label is the question; when it is not given,
+        a variable named like the options' common stem is used."""
         members = [m for m in dict.fromkeys(members) if m in self.variables]
         if len(members) < 2:
             raise DataError("Choose at least two variables to combine.")
@@ -254,19 +258,25 @@ class Dataset:
             stem = common.rstrip("_.-")
             if len(stem) < 2:
                 stem = ""
+        if parent and parent not in self.variables:
+            raise DataError(f"There is no variable called “{parent}”.")
+        if not parent and stem in self.variables:
+            parent = stem
+        if parent in members:
+            parent = ""
         if not title:
-            if stem and stem in self.variables and self.variables[stem].label:
-                title = f"{stem}: {self.variables[stem].label}"
+            if parent:
+                title = self.variables[parent].label or f"{parent} (select all that apply)"
             elif stem:
                 title = f"{stem} (select all that apply)"
             else:
                 title = _common_title([self.variables[m].title for m in members])
-        base = "$" + re.sub(r"\W+", "_", stem or title).strip("_")[:40]
+        base = "$" + re.sub(r"\W+", "_", parent or stem or title).strip("_")[:40]
         name, k = base, 2
         while name in self.mr_sets:
             name, k = f"{base}_{k}", k + 1
         self.mr_sets[name] = {"name": name, "title": title, "members": members, "stem": stem,
-                              "kind": "dummies", "source": None}
+                              "kind": "dummies", "source": None, "parent": parent or None}
         return name
 
     def add_split_set(self, var: str) -> str:
@@ -311,7 +321,7 @@ class Dataset:
         s = self.mr_sets[name]
         n = len(s["options"]) if s["kind"] == "split" else len(s["members"])
         return {"name": name, "title": s["title"], "members": s["members"], "n_options": n,
-                "stem": s["stem"], "kind": s["kind"], "source": s.get("source")}
+                "stem": s["stem"], "kind": s["kind"], "source": s.get("source"), "parent": s.get("parent")}
 
     def is_mr(self, name: str) -> bool:
         return name in self.mr_sets
@@ -526,11 +536,16 @@ def _tidy_frame(df: pd.DataFrame) -> pd.DataFrame:
 # ---- describing variables ----------------------------------------------------------------
 def _numbers_as_numbers(df: pd.DataFrame) -> pd.DataFrame:
     """Stata/SPSS readers give whole-number variables with missing answers (byte, int …) as Python
-    objects: 36, 46, nan. Store those as numbers, or they look like text and get no summary."""
+    objects: 36, 46, nan. Store those as numbers, or they look like text and get no summary.
+    Empty text answers become missing."""
     for col in df.columns:
         s = df[col]
-        if s.dtype != object:
+        if s.dtype != object and not pd.api.types.is_string_dtype(s):
             continue
+        # an empty text answer is a missing answer (Stata and SPSS store unanswered text as "")
+        blank = s.map(lambda x: isinstance(x, str) and not x.strip())
+        if blank.any():
+            s = df[col] = s.mask(blank)
         vals = s.dropna()
         if len(vals) and all(isinstance(x, (int, float, np.integer, np.floating))
                              and not isinstance(x, (bool, np.bool_)) for x in vals):
