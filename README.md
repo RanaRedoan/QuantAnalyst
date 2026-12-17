@@ -2,7 +2,7 @@
 
 A Windows app that makes survey and spreadsheet analysis easy for everyone. Open a data file, click the questions you care about, and get clean frequency tables and crosstabs, the right statistical test for each table, and a plain-English explanation of what the numbers show. Export everything to a formatted Excel workbook. It works fully offline: your data never leaves your computer.
 
-![QuantAnalyst showing a crosstab with its explanation and a chi-square test](docs/screenshot.png)
+![QuantAnalyst showing a nested crosstab with its chart, explanation and a chi-square test](docs/screenshot.png)
 
 ## Download
 
@@ -11,16 +11,19 @@ A Windows app that makes survey and spreadsheet analysis easy for everyone. Open
 ## What it does
 
 - **Opens common data files**: Excel (`.xlsx`, `.xls`), CSV and text, Stata (`.dta`), SPSS (`.sav`, `.zsav`, `.por`), SAS (`.sas7bdat`, `.xpt`), JSON and OpenDocument. Variable labels and value labels (such as 1 = Male) are read automatically, and you choose the sheet when a workbook has several.
-- **Data browser** like Stata's browse window, with a switch between labels and codes, a searchable variable list, and a details panel for each variable.
+- **A desktop-style workspace**: menu bar (File, Edit, View, Data, Statistics, Graphics, Window, Help), toolbar, a Name | Label variable list, a data editor like Stata's browse window (labels or codes) and a properties pane for each variable.
+- **Light and dark themes**, adjustable text size, and keyboard shortcuts (Ctrl+O, Ctrl+S, Ctrl+E, Ctrl+1/2, Ctrl+=/-).
 - **Frequency tables in one click**: click a question to see counts, percentages and a small bar for each answer.
-- **Crosstabs**: put questions in Rows and Columns. Several column variables can sit side by side (sex, then urban/rural) or be nested (sex within each district). Show N and %, N only or % only, as column, row or total percentages, with optional shading to spot patterns.
-- **Multiple-response questions** (select all that apply) are detected and shown in one table.
+- **Crosstabs**: put questions in Rows and Columns. Several column variables can sit side by side or be nested, in the order you put them (the first is the outer one). Show N and %, N only or % only, as column, row or total percentages, with optional shading to spot patterns.
+- **Multiple-response questions** (select all that apply), laid out like Stata's mrtab. You choose the variables: tick them in the list (or filter by the question's stem and tick all shown) and combine them, or split one variable that holds codes such as "1 3 5".
+- **Recommended charts** next to each table: bars for frequencies, 100% stacked bars for crosstabs, grouped bars for multiple response, a histogram or mean bars for numbers.
 - **Many tables at once**: every question in Rows gets its own table, all split the same way.
 - **Numbers get averages**: numeric variables such as age or income show N, mean, standard deviation, median, minimum and maximum, for everyone and for each group.
 - **Suggested statistical tests**, picked from the kind of variables: chi-square (or Fisher's exact test for small 2×2 tables), t-test, ANOVA, Mann-Whitney, Kruskal-Wallis, correlation, and a goodness-of-fit test. Each comes with its effect size.
 - **Plain-language explanations** under every table and test, for example "Owns a smartphone and Area of residence are related: the differences you see in the table are unlikely to be due to chance alone."
 - **Survey weights**: pick a weight variable and all tables are weighted.
-- **Excel export** with one sheet per table (and a linked contents sheet) or all tables on one sheet, including the explanations and any tests you ran.
+- **Excel export** with one sheet per table (and a linked contents sheet) or all tables on one sheet. Each table's chart (as a native Excel chart), explanation and test results have their own "Include in export" box.
+- **Projects (.qap)**: save your work and open it later to carry on from the same place: the data file, tables, tests, multiple-response sets, weight and settings. Double-click a .qap file to open it.
 - **Updates itself**: shows when a new version is out and installs it in one click.
 - **A built-in sample survey**, so new users can try every feature straight away.
 
@@ -34,4 +37,4 @@ Run from source, run the tests and build the installer: see [docs/DEVELOPING.md]
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The Inter font is under the SIL Open Font License (`quantanalyst/web/fonts/OFL.txt`).
+MIT, see [LICENSE](LICENSE). The bundled Inter font (used where Segoe UI is not available) is under the SIL Open Font License (`quantanalyst/web/fonts/OFL.txt`).

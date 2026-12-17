@@ -53,6 +53,7 @@ class Variable:
     n_missing: int = 0
     n_unique: int = 0
     counted: object = None  # for yes/no style variables: the value that means "selected"
+    code_list: bool = False  # answers look like "1 3 5": can be split into a multiple-response set
 
     @property
     def title(self) -> str:
@@ -70,6 +71,8 @@ class Variable:
             "n_missing": self.n_missing,
             "n_unique": self.n_unique,
             "binary": self.counted is not None,
+            "code_list": self.code_list,
+            "dtype": self.dtype,
         }
 
 
@@ -103,17 +106,11 @@ class Dataset:
                 n_unique=int(s.nunique(dropna=True)),
             )
             self.variables[col].counted = counted_value(s, labels)
+            self.variables[col].code_list = looks_like_multi_select(s)
+        # Multiple response sets are only made when the user asks for one: guessing from names
+        # such as Q8_1, Q8_2 groups variables that are not one question.
         self.mr_sets: dict[str, dict] = {}
-        for members, stem in detect_mr_groups(self):
-            self.add_mr_set(members, stem=stem)
-        # answer strings such as "1 3 5" (one per select-all question, as SurveyCTO/ODK export them)
-        linked = {st["stem"]: n for n, st in self.mr_sets.items() if st["stem"]}
-        for col in self.df.columns:
-            if col in self.variables and looks_like_multi_select(self.df[col]):
-                if col in linked:
-                    self.mr_sets[linked[col]]["source"] = col  # same question: use the yes/no set
-                else:
-                    self.add_split_set(col)
+        self.sheet: str | None = None
 
     # ---- facts -------------------------------------------------------------------------
     @property
@@ -152,6 +149,14 @@ class Dataset:
         if bad:
             raise DataError("These variables are not yes/no (selected / not selected) answers: "
                             + ", ".join(f"“{b}”" for b in bad[:5]))
+        if not stem:  # q8_5_1, q8_5_2 … -> q8_5: names the set and finds the question's label
+            common = members[0]
+            for m in members[1:]:
+                while not m.startswith(common):
+                    common = common[:-1]
+            stem = common.rstrip("_.-")
+            if len(stem) < 2:
+                stem = ""
         if not title:
             if stem and stem in self.variables and self.variables[stem].label:
                 title = f"{stem}: {self.variables[stem].label}"
@@ -197,7 +202,10 @@ class Dataset:
                               dtype=bool).reshape(len(tokens), len(st["options"]))
             return [label for _, label in st["options"]], chosen
         chosen = np.column_stack([self.selected(m) for m in st["members"]])
-        return [self.variables[m].title for m in st["members"]], chosen
+        titles = [self.variables[m].title for m in st["members"]]
+        if len(set(titles)) < len(titles):  # same label on every option: show the names too
+            titles = [m if t == m else f"{m}: {t}" for m, t in zip(st["members"], titles)]
+        return titles, chosen
 
     def remove_mr_set(self, name: str):
         self.mr_sets.pop(name, None)
@@ -328,7 +336,9 @@ def load(path: str | Path, sheet: str | None = None, display_name: str | None = 
             df = pd.read_excel(path, sheet_name=sheet or 0)
             df = _tidy_frame(df)
             shown = f"{name} · {sheet}" if sheet else name
-            return Dataset(df, shown, str(path))
+            ds = Dataset(df, shown, str(path))
+            ds.sheet = sheet
+            return ds
         if ext in (".csv", ".tsv", ".txt"):
             return Dataset(_tidy_frame(_read_text_table(path, ext)), name, str(path))
         if ext == ".json":

@@ -7,21 +7,30 @@ const S = {
   ds: null,              // open dataset
   view: "data",
   search: "",
-  selected: null,        // variable shown in the details panel / highlighted in the grid
+  selected: null,        // variable shown in the properties pane / highlighted in the grid
+  checked: new Set(),    // variables ticked in the list (several at once)
+  anchor: null,          // last ticked variable, for Shift+click ranges
+  expanded: new Set(),   // multiple-response sets opened in the list
   labels: true,          // grid shows value labels instead of codes
   rows: [], cols: [],
   nested: false, showMissing: false,
   display: "both",       // both | n | pct
   pct: "c",              // c | r | t
-  heat: true,
   results: [],
+  flags: {},             // row variable -> {table, reading, tests, chart}: what goes into the export
   building: false,
   testCache: {},         // "test|row|col" -> result
+  projectPath: "",       // where the open project was saved
+  panes: { sidebar: true, drawer: true },
 };
+
+const PREF_DEFAULTS = { theme: "light", fs: 12, decimals: 1, charts: true, chartsExport: true, heat: true };
+const PREFS = Object.assign({}, PREF_DEFAULTS, JSON.parse(localStorage.getItem("qa-prefs") || "{}"));
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const desktop = () => !!(window.pywebview && window.pywebview.api);
+const rowH = () => Math.round(PREFS.fs * 1.85);
 
 const ICON = {
   categorical: '<svg class="i" viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>',
@@ -34,9 +43,12 @@ const ICON = {
   play: '<svg class="i" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>',
   upload: '<svg class="i" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 14v3.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V14"/></svg>',
   excel: '<svg class="i" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9.5 12.5l5 5M14.5 12.5l-5 5"/></svg>',
-  spark: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>',
+  file: '<svg class="i" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M8.5 13h7M8.5 16.5h7"/></svg>',
   arrow: '<svg class="i" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
-  trash: '<svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
+  copy: '<svg class="i" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="1.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/></svg>',
+  check: '<svg class="i" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  caret: '<svg class="i" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  logo: '<svg viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="7" fill="currentColor"/><rect x="8.5" y="15" width="3.6" height="9" rx="1" fill="#fff"/><rect x="14.2" y="8" width="3.6" height="16" rx="1" fill="#fff" opacity=".92"/><rect x="19.9" y="12" width="3.6" height="12" rx="1" fill="#fff" opacity=".8"/></svg>',
 };
 
 // ---------------------------------------------------------------- engine calls
@@ -68,6 +80,7 @@ function toast(msg, kind = "", action) {
   setTimeout(() => el.remove(), kind === "error" ? 7000 : 4500);
 }
 const fail = (e) => toast(e.message || String(e), "error");
+const status = (text) => { $("#status").textContent = text || "Ready"; };
 
 // ---------------------------------------------------------------- formatting
 const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -77,7 +90,7 @@ function fmtN(n) {
   if (n === null || n === undefined) return "–";
   return Number.isInteger(n) ? nf0.format(n) : nf1.format(n);
 }
-const fmtP = (p) => (p === null || p === undefined ? "–" : nf1.format(p) + "%");
+const fmtP = (p) => (p === null || p === undefined ? "–" : (PREFS.decimals === 2 ? nf2 : PREFS.decimals === 0 ? nf0 : nf1).format(p) + "%");
 function fmtStat(v, key) {
   if (v === null || v === undefined || Number.isNaN(v)) return "–";
   if (key === "n") return fmtN(v);
@@ -88,15 +101,177 @@ function fmtStat(v, key) {
 const fmtPv = (p) => (p === null || p === undefined ? "–" : p < 0.001 ? "< 0.001" : p.toFixed(3));
 const plural = (n, w) => `${nf0.format(n)} ${w}${n === 1 ? "" : "s"}`;
 
+// ---------------------------------------------------------------- preferences
+function savePrefs() { localStorage.setItem("qa-prefs", JSON.stringify(PREFS)); }
+function applyPrefs() {
+  const root = document.documentElement;
+  const dark = PREFS.theme === "dark" || (PREFS.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  root.dataset.theme = dark ? "dark" : "light";
+  root.style.setProperty("--fs", PREFS.fs + "px");
+  root.style.setProperty("--row-h", rowH() + "px");
+}
+function setPref(key, value) {
+  PREFS[key] = value;
+  savePrefs(); applyPrefs();
+  if (S.ds) render(); else renderWelcome();
+  renderMenubar();
+}
+function fontStep(d) { setPref("fs", d === 0 ? PREF_DEFAULTS.fs : Math.min(16, Math.max(10, PREFS.fs + d))); status(`Text size ${PREFS.fs}px`); }
+
 // ---------------------------------------------------------------- start
 async function start() {
+  applyPrefs();
+  matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => PREFS.theme === "system" && applyPrefs());
   try {
     S.info = await api("/api/state");
     if (S.info.dataset) setDataset(S.info.dataset, false);
   } catch (e) { fail(e); }
   wireGlobal();
+  renderMenubar();
   render();
+  if (S.info?.startup_project) openProjectPath(S.info.startup_project);
   setTimeout(() => checkUpdate(false), 1200);
+}
+
+// ---------------------------------------------------------------- menu bar
+const tick = (on) => `<span class="tick">${on ? ICON.check : ""}</span>`;
+function menus() {
+  const has = !!S.ds, tables = S.results.some((t) => t.kind !== "error");
+  const anyChecked = S.checked.size > 0;
+  return [
+    { label: "File", items: [
+      { label: "Open data or project…", key: "Ctrl+O", cmd: "open" },
+      { label: "Open project…", cmd: "open-project" },
+      { label: "Open sample survey", cmd: "sample" },
+      "-",
+      { label: "Save project", key: "Ctrl+S", cmd: "save", off: !has },
+      { label: "Save project as…", key: "Ctrl+Shift+S", cmd: "save-as", off: !has },
+      "-",
+      { label: "Export tables to Excel…", key: "Ctrl+E", cmd: "export", off: !tables },
+      "-",
+      { label: "Close data", cmd: "close", off: !has },
+    ] },
+    { label: "Edit", items: [
+      { label: "Copy all tables", key: "Ctrl+Shift+C", cmd: "copy", off: !tables },
+      { label: "Clear all tables", cmd: "clear-tables", off: !S.rows.length && !S.cols.length },
+      { label: "Clear ticked variables", cmd: "clear-checked", off: !anyChecked },
+      "-",
+      { label: "Preferences…", key: "Ctrl+,", cmd: "prefs" },
+    ] },
+    { label: "View", items: [
+      { label: "Data editor", key: "Ctrl+1", cmd: "view-data", check: has && S.view === "data", off: !has },
+      { label: "Tables & tests", key: "Ctrl+2", cmd: "view-analyze", check: has && S.view === "analyze", off: !has },
+      "-",
+      { label: "Show value labels", cmd: "labels", check: S.labels, off: !has },
+      "-",
+      { head: "Theme" },
+      { label: "Light", cmd: "theme-light", check: PREFS.theme === "light" },
+      { label: "Dark", cmd: "theme-dark", check: PREFS.theme === "dark" },
+      { label: "Same as Windows", cmd: "theme-system", check: PREFS.theme === "system" },
+      "-",
+      { label: "Larger text", key: "Ctrl+=", cmd: "font-up" },
+      { label: "Smaller text", key: "Ctrl+-", cmd: "font-down" },
+      { label: `Reset text size (${PREF_DEFAULTS.fs}px)`, key: "Ctrl+0", cmd: "font-reset" },
+    ] },
+    { label: "Data", items: [
+      { label: "Define multiple response…", cmd: "mr", off: !has },
+      { label: "Multiple response from answer codes…", cmd: "mr-split", off: !has },
+      { label: "Manage multiple-response sets…", cmd: "mr-manage", off: !has || !(S.ds.mr_sets || []).length },
+      "-",
+      { label: "Weight…", cmd: "weight", off: !has },
+      { label: "Variable properties", cmd: "details", off: !has || !(S.selected || anyChecked) },
+    ] },
+    { label: "Statistics", items: [
+      { label: "Tables of ticked variables (rows)", cmd: "add-rows", off: !anyChecked },
+      { label: "Split tables by ticked variables (columns)", cmd: "add-cols", off: !anyChecked },
+      "-",
+      { label: "Run suggested tests for all tables", cmd: "run-tests", off: !tables },
+      "-",
+      { label: "Show missing answers", cmd: "missing", check: S.showMissing, off: !has },
+      { label: "Nest column variables", cmd: "nested", check: S.nested, off: S.cols.length < 2 },
+    ] },
+    { label: "Graphics", items: [
+      { label: "Show recommended charts", cmd: "charts", check: PREFS.charts },
+      { label: "Add charts to Excel export", cmd: "charts-export", check: PREFS.chartsExport },
+      { label: "Highlight crosstab cells", cmd: "heat", check: PREFS.heat },
+    ] },
+    { label: "Window", items: [
+      { label: "Variables pane", cmd: "pane-sidebar", check: S.panes.sidebar },
+      { label: "Properties pane", cmd: "pane-drawer", check: S.panes.drawer },
+      "-",
+      { label: "Reset layout", cmd: "reset-layout" },
+    ] },
+    { label: "Help", items: [
+      { label: "Quick guide", key: "F1", cmd: "guide" },
+      { label: "Check for updates", cmd: "updates" },
+      "-",
+      { label: "Contact the developer", cmd: "contact" },
+      { label: "About QuantAnalyst", cmd: "about" },
+    ] },
+  ];
+}
+
+let MENU_OPEN = -1;
+function renderMenubar() {
+  const bar = $("#menubar");
+  bar.innerHTML = menus().map((m, i) => `<button class="mtop ${MENU_OPEN === i ? "open" : ""}" data-menu="${i}" role="menuitem">${esc(m.label)}</button>`).join("");
+  bar.querySelectorAll(".mtop").forEach((b) => {
+    b.onmousedown = (e) => { e.preventDefault(); MENU_OPEN === +b.dataset.menu ? closeMenu() : openMenu(+b.dataset.menu); };
+    b.onmouseenter = () => { if (MENU_OPEN >= 0 && MENU_OPEN !== +b.dataset.menu) openMenu(+b.dataset.menu); };
+  });
+}
+function openMenu(i) {
+  closeMenu(true);
+  MENU_OPEN = i;
+  renderMenubar();
+  const btn = $(`#menubar [data-menu="${i}"]`);
+  const r = btn.getBoundingClientRect();
+  const el = document.createElement("div");
+  el.className = "menu"; el.id = "menu";
+  el.style.left = r.left + "px"; el.style.top = r.bottom + 2 + "px";
+  el.innerHTML = menus()[i].items.map((it) => {
+    if (it === "-") return '<div class="sep"></div>';
+    if (it.head) return `<div class="mhead">${esc(it.head)}</div>`;
+    return `<button class="mi" data-cmd="${it.cmd}" ${it.off ? "disabled" : ""}>${tick(it.check)}<span>${esc(it.label)}</span>${it.key ? `<span class="key">${it.key}</span>` : ""}</button>`;
+  }).join("");
+  document.body.appendChild(el);
+  el.querySelectorAll(".mi").forEach((b) => b.onclick = () => { closeMenu(); run(b.dataset.cmd); });
+}
+function closeMenu(keep) {
+  $("#menu")?.remove();
+  if (!keep) { MENU_OPEN = -1; renderMenubar(); }
+}
+
+// every menu item, toolbar button and shortcut goes through here
+function run(cmd) {
+  const C = {
+    open: () => openFile("any"), "open-project": () => openFile("project"), sample: loadSample,
+    save: () => saveProject(false), "save-as": () => saveProject(true), export: exportDialog, close: closeData,
+    copy: () => copyTables(S.results.filter((t) => t.kind !== "error" && flagsOf(t).table)),
+    "clear-tables": () => { S.rows = []; S.cols = []; S.results = []; rebuild(); },
+    "clear-checked": () => { S.checked.clear(); renderSidebar(); },
+    prefs: prefsDialog,
+    "view-data": () => setView("data"), "view-analyze": () => { setView("analyze"); if (S.rows.length) rebuild(); },
+    labels: () => { S.labels = !S.labels; render(); },
+    "theme-light": () => setPref("theme", "light"), "theme-dark": () => setPref("theme", "dark"), "theme-system": () => setPref("theme", "system"),
+    "font-up": () => fontStep(1), "font-down": () => fontStep(-1), "font-reset": () => fontStep(0),
+    mr: () => mrDialog("dummies"), "mr-split": () => mrDialog("split"), "mr-manage": () => mrDialog("sets"),
+    weight: () => { $("#weight-sel")?.focus(); $("#weight-sel")?.showPicker?.(); },
+    details: () => { const n = S.selected || [...S.checked][0]; if (n) { S.panes.drawer = true; setView("data"); selectVar(n, true); } },
+    "add-rows": () => addChecked("rows"), "add-cols": () => addChecked("cols"),
+    "run-tests": runAllTests,
+    missing: () => { S.showMissing = !S.showMissing; rebuild(); },
+    nested: () => { S.nested = !S.nested; rebuild(); },
+    charts: () => setPref("charts", !PREFS.charts), "charts-export": () => setPref("chartsExport", !PREFS.chartsExport),
+    heat: () => setPref("heat", !PREFS.heat),
+    "pane-sidebar": () => { S.panes.sidebar = !S.panes.sidebar; render(); },
+    "pane-drawer": () => { S.panes.drawer = !S.panes.drawer; render(); },
+    "reset-layout": resetLayout,
+    guide: guideDialog, updates: () => checkUpdate(true), contact: contact, about: aboutDialog,
+  };
+  const f = C[cmd];
+  if (f) Promise.resolve(f()).catch(fail);
+  renderMenubar();
 }
 
 // ---------------------------------------------------------------- updates
@@ -116,22 +291,16 @@ function updateDialog() {
   const u = UPDATE;
   if (!u || !u.update) return;
   const notes = (u.notes || []).length ? `<ul class="update-notes">${u.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
-  modal(`
-    <h3>QuantAnalyst ${esc(u.version)} is available</h3>
+  modal(dlg(`QuantAnalyst ${esc(u.version)} is available`, `
     <p>You have version ${esc(u.current)}. ${u.can_install ? "Updating takes about a minute. The app closes and opens again by itself; your data files are not touched." : "Download the new installer from the release page and run it."}</p>
     ${notes ? `<div class="field"><label>What's new</label>${notes}</div>` : ""}
-    <div id="update-progress" hidden><div class="progress"><div id="update-bar"></div></div><p class="muted" id="update-text" style="margin:8px 0 0"></p></div>
-    <div class="actions" id="update-actions">
-      <button class="btn" id="update-later">Later</button>
+    <div id="update-progress" hidden><div class="progress"><div id="update-bar"></div></div><p class="muted" id="update-text" style="margin:8px 0 0"></p></div>`,
+  `<span id="update-actions" style="display:flex;gap:6px"><button class="btn" id="update-later">Later</button>
       ${u.can_install ? `<button class="btn btn-primary" id="update-now">Update now</button>`
-        : `<button class="btn btn-primary" id="update-page">Open download page</button>`}
-    </div>`,
+        : `<button class="btn btn-primary" id="update-page">Open download page</button>`}</span>`),
   (m) => {
     $("#update-later", m).onclick = () => { api("/api/update/later", { version: u.version }).catch(() => {}); closeModal(); };
-    $("#update-page", m) && ($("#update-page", m).onclick = () => {
-      if (desktop()) window.pywebview.api.open_url(u.url); else window.open(u.url, "_blank");
-      closeModal();
-    });
+    $("#update-page", m) && ($("#update-page", m).onclick = () => { openUrl(u.url); closeModal(); });
     $("#update-now", m) && ($("#update-now", m).onclick = () => runUpdate(m));
   });
 }
@@ -161,6 +330,10 @@ async function runUpdate(m) {
   }
 }
 
+function openUrl(url) { if (desktop()) window.pywebview.api.open_url(url); else window.open(url, "_blank"); }
+function contact() { openUrl("mailto:redoanhossain630@gmail.com"); }
+
+// ---------------------------------------------------------------- panes
 function wireResizers() {
   const root = document.documentElement;
   const saved = JSON.parse(localStorage.getItem("qa-sizes") || "{}");
@@ -176,7 +349,7 @@ function wireResizers() {
       document.body.classList.add("resizing");
       const move = (ev) => {
         const dx = ev.clientX - startX;
-        const w = which === "sidebar" ? Math.min(560, Math.max(200, start + dx)) : Math.min(640, Math.max(260, start - dx));
+        const w = which === "sidebar" ? Math.min(620, Math.max(200, start + dx)) : Math.min(640, Math.max(240, start - dx));
         root.style.setProperty("--" + which, w + "px");
         if (S.view === "data") drawGrid();
       };
@@ -198,18 +371,38 @@ function wireResizers() {
   });
 }
 
+function resetLayout() {
+  localStorage.removeItem("qa-sizes");
+  document.documentElement.style.removeProperty("--sidebar");
+  document.documentElement.style.removeProperty("--drawer");
+  S.panes = { sidebar: true, drawer: true };
+  render();
+}
+
 function wireGlobal() {
   wireResizers();
-  $("#footer-version").textContent = `QuantAnalyst ${S.info?.version || ""} · works offline, your data stays on this computer`;
-  $("#dev-link").onclick = (e) => {
-    if (desktop()) { e.preventDefault(); window.pywebview.api.open_url(e.currentTarget.href); }
-  };
-  $("#open-btn").onclick = openFile;
+  $("#footer-version").textContent = `Version ${S.info?.version || ""}`;
+  $("#dev-link").onclick = (e) => { if (desktop()) { e.preventDefault(); contact(); } };
+  $("#toolbar").addEventListener("click", (e) => { const b = e.target.closest("[data-cmd]"); if (b && !b.disabled) run(b.dataset.cmd); });
   $("#file-input").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) upload(f); };
-  $("#views").onclick = (e) => { const b = e.target.closest("button[data-view]"); if (b) setView(b.dataset.view); };
+  document.addEventListener("mousedown", (e) => {
+    if (MENU_OPEN >= 0 && !e.composedPath().some((el) => el.id === "menu" || el.id === "menubar")) closeMenu();
+  });
+  window.addEventListener("blur", () => MENU_OPEN >= 0 && closeMenu());
+  window.addEventListener("resize", () => MENU_OPEN >= 0 && closeMenu());
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") { e.preventDefault(); openFile(); }
-    if (e.key === "Escape") closeModal();
+    const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    const keys = {
+      o: "open", s: e.shiftKey ? "save-as" : "save", e: "export", 1: "view-data", 2: "view-analyze",
+      "=": "font-up", "+": "font-up", "-": "font-down", 0: "font-reset", ",": "prefs",
+    };
+    if (ctrl && e.shiftKey && k === "c" && S.view === "analyze") { e.preventDefault(); return run("copy"); }
+    if (ctrl && keys[k] !== undefined && !(e.shiftKey && k !== "s")) {
+      if (!S.ds && !["o", "=", "+", "-", "0", ","].includes(k)) return;
+      e.preventDefault(); return run(keys[k]);
+    }
+    if (e.key === "F1") { e.preventDefault(); return run("guide"); }
+    if (e.key === "Escape") { if (MENU_OPEN >= 0) closeMenu(); else closeModal(true); }
   });
   // drop a file anywhere
   let depth = 0;
@@ -223,22 +416,44 @@ function wireGlobal() {
     const f = e.dataTransfer.files[0];
     if (f) upload(f);
   });
+  // chart tooltips
+  document.addEventListener("mousemove", (e) => {
+    const m = e.target.closest?.("[data-tip]");
+    const tip = $("#tip");
+    if (!m) { tip.hidden = true; return; }
+    tip.innerHTML = m.dataset.tip;
+    tip.hidden = false;
+    const w = tip.offsetWidth;
+    tip.style.left = Math.min(window.innerWidth - w - 8, e.clientX + 12) + "px";
+    tip.style.top = e.clientY + 14 + "px";
+  });
 }
 
-// ---------------------------------------------------------------- opening data
-async function openFile() {
+// ---------------------------------------------------------------- opening data and projects
+let PENDING_PROJECT = null; // a project waiting for its data file
+
+async function openFile(kind = "any") {
   if (desktop()) {
     try {
-      const path = await window.pywebview.api.open_file();
-      if (path) await opened(api("/api/open", { path }), path.split(/[\\/]/).pop());
+      const path = await window.pywebview.api.open_file(kind === "project" ? "project" : "data");
+      if (!path) return;
+      if (path.toLowerCase().endsWith(".qap")) return openProjectPath(path);
+      await opened(api("/api/open", { path }), path.split(/[\\/]/).pop());
     } catch (e) { fail(e); }
     return;
   }
-  $("#file-input").accept = (S.info?.extensions || []).join(",");
+  const exts = kind === "project" ? [".qap"] : kind === "data" ? (S.info?.extensions || []) : [...(S.info?.extensions || []), ".qap"];
+  $("#file-input").accept = exts.join(",");
   $("#file-input").click();
 }
 
 async function upload(file) {
+  if (file.name.toLowerCase().endsWith(".qap")) {
+    const fd = new FormData(); fd.append("file", file);
+    showBusy(`Opening ${file.name}…`);
+    try { await projectOpened(await api("/api/project/read", fd), ""); } catch (e) { fail(e); render(); }
+    return;
+  }
   const fd = new FormData();
   fd.append("file", file);
   await opened(api("/api/upload", fd), file.name);
@@ -249,23 +464,125 @@ async function opened(promise, name) {
   try {
     const res = await promise;
     if (res.choose_sheet) return chooseSheet(res);
+    if (PENDING_PROJECT) {
+      const proj = PENDING_PROJECT; PENDING_PROJECT = null;
+      const applied = await api("/api/project/apply", { project: proj });
+      setDataset(applied.dataset, true, true);
+      await restoreUi(proj, applied.warnings);
+      return;
+    }
+    S.projectPath = "";
     setDataset(res.dataset, true);
   } catch (e) { fail(e); render(); }
 }
 
+async function openProjectPath(path) {
+  showBusy(`Opening ${path.split(/[\\/]/).pop()}…`);
+  try { await projectOpened(await api("/api/project/read", { path }), path); } catch (e) { fail(e); render(); }
+}
+
+async function projectOpened(res, path) {
+  if (res.missing_data) {
+    render();
+    const proj = res.project;
+    modal(dlg("Where is the data file?", `
+      <p>This project uses <b>${esc(res.missing_data)}</b>, but it is no longer where it was saved${proj.data?.path ? ` (<span class="mono">${esc(proj.data.path)}</span>)` : ""}.</p>
+      <p>Open the data file from its new place. Your tables, multiple-response sets, weight and settings are then put back.</p>`,
+    `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="locate">Find the data file…</button>`),
+    (m) => { $("#locate", m).onclick = () => { closeModal(); PENDING_PROJECT = proj; S.projectPath = path; openFile("data"); }; });
+    return;
+  }
+  S.projectPath = path;
+  setDataset(res.dataset, true, true);
+  await restoreUi(res.project, res.warnings);
+}
+
+async function restoreUi(proj, warnings) {
+  const ui = proj.ui || {};
+  const known = (n) => !!varByName(n) || !!mrByName(n);
+  Object.assign(S, {
+    rows: (ui.rows || []).filter(known), cols: (ui.cols || []).filter(known),
+    nested: !!ui.nested, showMissing: !!ui.showMissing, display: ui.display || "both", pct: ui.pct || "c",
+    labels: ui.labels !== false, flags: ui.flags || {}, view: ui.view === "analyze" ? "analyze" : "data",
+  });
+  for (const t of ui.tests || []) {
+    try {
+      const res = (await api("/api/test", t)).result;
+      res._key = testKey(t); res._spec = t;
+      S.testCache[res._key] = res;
+    } catch (e) { /* a test that no longer fits the data is simply left out */ }
+  }
+  toast(`Opened project: ${S.ds.name}${S.rows.length ? `, ${plural(S.rows.length, "table")}` : ""}.`);
+  (warnings || []).forEach((w) => toast(w, "error"));
+  render(); renderMenubar();
+  if (S.view === "analyze" && S.rows.length) rebuild();
+}
+
+function uiState() {
+  return {
+    view: S.view, rows: S.rows, cols: S.cols, nested: S.nested, showMissing: S.showMissing,
+    display: S.display, pct: S.pct, labels: S.labels, flags: S.flags,
+    tests: Object.values(S.testCache).map((r) => r._spec).filter(Boolean),
+  };
+}
+
+async function saveProject(as) {
+  if (!S.ds) return;
+  const base = (S.ds.name || "data").split(" · ")[0].replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]+/g, " ").trim();
+  try {
+    if (desktop()) {
+      let path = !as && S.projectPath;
+      if (!path) path = await window.pywebview.api.save_path(`${base}.qap`, "qap");
+      if (!path) return;
+      await api("/api/project/save", { path, ui: uiState() });
+      S.projectPath = path;
+      status(`Project saved: ${path}`);
+      toast(`Saved ${path.split(/[\\/]/).pop()}. Open it later to carry on from here.`);
+    } else {
+      const r = await api("/api/project/save", { ui: uiState(), filename: `${base}.qap` }, { raw: true });
+      download(await r.blob(), `${base}.qap`);
+      toast(`Saved ${base}.qap. Open it later to carry on from here.`);
+    }
+    renderFileInfo();
+  } catch (e) { fail(e); }
+}
+
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
 async function loadSample() {
   showBusy("Opening the sample survey…");
+  S.projectPath = "";
   try { setDataset((await api("/api/sample", {})).dataset, true); } catch (e) { fail(e); render(); }
 }
 
-function setDataset(ds, fresh) {
+async function closeData() {
+  try { await api("/api/close", {}); } catch (e) { /* closing never fails for the user */ }
+  S.ds = null; S.projectPath = ""; S.results = []; S.rows = []; S.cols = [];
+  setTitle("");
+  render(); renderMenubar();
+}
+
+function setDataset(ds, fresh, quiet) {
   S.ds = ds;
   if (fresh) {
-    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", expanded: new Set() });
+    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", flags: {} });
+    S.checked = new Set(); S.expanded = new Set(); S.anchor = null;
     gridCache.clear();
-    toast(`Opened ${ds.name}: ${plural(ds.n_rows, "row")}, ${plural(ds.n_cols, "variable")}.`);
+    if (!quiet) toast(`Opened ${ds.name}: ${plural(ds.n_rows, "row")}, ${plural(ds.n_cols, "variable")}.`);
+    status(`Opened ${ds.name}`);
   }
-  render();
+  setTitle(ds.name);
+  render(); renderMenubar();
+}
+
+function setTitle(name) {
+  const t = name ? `${name} — QuantAnalyst` : "QuantAnalyst";
+  document.title = t;
+  if (desktop() && window.pywebview.api.set_title) window.pywebview.api.set_title(t).catch?.(() => {});
 }
 
 function showBusy(text) {
@@ -274,36 +591,44 @@ function showBusy(text) {
 
 function chooseSheet(res) {
   let pick = res.choose_sheet[0];
-  modal(`
-    <h3>Which sheet?</h3>
+  modal(dlg("Which sheet?", `
     <p>${esc(res.name)} has ${res.choose_sheet.length} sheets. Choose the one that holds your data.</p>
     <div class="choice-list">${res.choose_sheet.map((s, i) => `
       <label class="choice ${i === 0 ? "on" : ""}"><input type="radio" name="sheet" value="${esc(s)}" ${i === 0 ? "checked" : ""}><span>${esc(s)}</span></label>`).join("")}
-    </div>
-    <div class="actions"><button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="sheet-ok">Open sheet</button></div>`,
+    </div>`, `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="sheet-ok">Open sheet</button>`),
   (m) => {
     m.querySelectorAll("input[name=sheet]").forEach((inp) => inp.onchange = () => {
       pick = inp.value;
       m.querySelectorAll(".choice").forEach((c) => c.classList.toggle("on", c.contains(inp)));
     });
     $("#sheet-ok", m).onclick = () => { closeModal(); opened(api("/api/open", { token: res.token, sheet: pick }), res.name); };
-  }, () => render());
+  }, () => { PENDING_PROJECT = null; render(); });
 }
 
 // ---------------------------------------------------------------- layout
-function setView(v) { S.view = v; render(); }
+function setView(v) { S.view = v; render(); renderMenubar(); }
+
+function renderFileInfo() {
+  const has = !!S.ds;
+  $("#file-info").innerHTML = has ? `${ICON.file}
+    <span class="file-name" title="${esc(S.projectPath || S.ds.path || S.ds.name)}">${esc(S.projectPath ? S.projectPath.split(/[\\/]/).pop() : S.ds.name)}</span>
+    <span class="file-meta">${S.projectPath ? esc(S.ds.name) + " · " : ""}${nf0.format(S.ds.n_rows)} obs · ${nf0.format(S.ds.n_cols)} vars</span>` : "";
+  $("#file-sep").hidden = !has;
+}
 
 function render() {
   const has = !!S.ds;
-  $("#views").hidden = !has;
-  $("#sidebar").hidden = !has;
+  renderFileInfo();
+  $("#open-label").textContent = "Open";
+  document.querySelectorAll("#toolbar [data-needs]").forEach((b) => {
+    b.disabled = b.dataset.needs === "ds" ? !has : !S.results.some((t) => t.kind !== "error" && flagsOf(t).table);
+  });
+  document.querySelectorAll("#toolbar [data-cmd=view-data]").forEach((b) => b.classList.toggle("on", has && S.view === "data"));
+  document.querySelectorAll("#toolbar [data-cmd=view-analyze]").forEach((b) => b.classList.toggle("on", has && S.view === "analyze"));
+  document.querySelectorAll("#toolbar [data-cmd=charts]").forEach((b) => { b.classList.toggle("on", PREFS.charts); b.title = PREFS.charts ? "Hide charts" : "Show charts"; });
+  $("#sidebar").hidden = !has || !S.panes.sidebar;
+  $("#rs-sidebar").hidden = !has || !S.panes.sidebar;
   $("#weight-box").hidden = !has;
-  $("#rs-sidebar").hidden = !has;
-  document.querySelectorAll("#views button").forEach((b) => b.classList.toggle("on", b.dataset.view === S.view));
-  $("#file-info").innerHTML = has ? `
-    <span class="file-name" title="${esc(S.ds.path || S.ds.name)}">${esc(S.ds.name)}</span>
-    <span class="file-meta">${plural(S.ds.n_rows, "row")} · ${plural(S.ds.n_cols, "variable")}</span>` : "";
-  $("#open-btn span").textContent = has ? "Open another file" : "Open file";
   if (!has) { $("#drawer").hidden = true; $("#rs-drawer").hidden = true; return renderWelcome(); }
   renderWeight();
   renderSidebar();
@@ -316,23 +641,23 @@ function renderWelcome() {
   $("#main").innerHTML = `
   <div class="welcome"><div class="welcome-inner">
     <h1>Make sense of your data in a few clicks</h1>
-    <p class="lead">Open a survey or spreadsheet, pick the questions you care about, and get clear tables, the right statistical tests and plain-English explanations. Everything stays on this computer.</p>
+    <p class="lead">Open a survey or spreadsheet, pick the questions you care about, and get clear tables, charts, the right statistical tests and plain-English explanations. Everything stays on this computer.</p>
     <div class="dropzone" id="dropzone">
       <div class="big-icon">${ICON.upload}</div>
       <h2>Drop your data file here</h2>
-      <p>or choose it from your computer</p>
+      <p>or choose it from your computer. A saved project (.qap) opens where you left off.</p>
       <button class="btn btn-primary btn-lg" id="welcome-open">Choose a file</button>
-      <div class="formats">${fmts.map(([k, v]) => `<span class="chip-fmt" title="${esc(v.join(", "))}">${esc(k)}</span>`).join("")}</div>
+      <div class="formats">${fmts.map(([k, v]) => `<span class="chip-fmt" title="${esc(v.join(", "))}">${esc(k)}</span>`).join("")}<span class="chip-fmt" title=".qap">QuantAnalyst project</span></div>
     </div>
     <div class="or-sample">New here? <button class="link" id="try-sample">Try it with a sample survey</button></div>
-    <div class="steps" id="steps">
+    <div class="steps">
       <div class="step"><b><span class="n">1</span>Open your data</b><span>Excel, CSV, Stata, SPSS and more. Labels like 1 = Male are read for you.</span></div>
-      <div class="step"><b><span class="n">2</span>Pick questions</b><span>Click a question for its frequency table. Add a second one to cross them.</span></div>
-      <div class="step"><b><span class="n">3</span>Read and export</b><span>Every table comes with a suggested test and a plain explanation. Export to Excel.</span></div>
+      <div class="step"><b><span class="n">2</span>Pick questions</b><span>Click a question for its table. Tick several to cross them or combine a select-all question.</span></div>
+      <div class="step"><b><span class="n">3</span>Read and export</b><span>Each table has a chart, a suggested test and a plain explanation. Export to Excel.</span></div>
     </div>
     <div class="version-line">Version ${esc(S.info?.version || "")} · <button class="link" id="check-updates">Check for updates</button></div>
   </div></div>`;
-  $("#welcome-open").onclick = openFile;
+  $("#welcome-open").onclick = () => openFile("any");
   $("#try-sample").onclick = loadSample;
   $("#check-updates").onclick = () => checkUpdate(true);
   const dz = $("#dropzone");
@@ -347,19 +672,19 @@ function renderWeight() {
     <span title="Survey weights make some answers count more than others. Leave this as “No weight” if you are not sure.">Weight</span>
     <select class="select" id="weight-sel">
       <option value="">No weight</option>
-      ${nums.map((v) => `<option value="${esc(v.name)}" ${S.ds.weight === v.name ? "selected" : ""}>${esc(v.title)}</option>`).join("")}
+      ${nums.map((v) => `<option value="${esc(v.name)}" ${S.ds.weight === v.name ? "selected" : ""}>${esc(v.name)}${v.label ? " · " + esc(v.label) : ""}</option>`).join("")}
     </select>`;
   $("#weight-sel").onchange = async (e) => {
     try {
       S.ds = (await api("/api/weight", { name: e.target.value || null })).dataset;
       S.testCache = {};
-      toast(e.target.value ? `Tables are now weighted by ${S.ds.variables.find((v) => v.name === e.target.value).title}.` : "Weighting turned off.");
+      toast(e.target.value ? `Tables are now weighted by ${e.target.value}.` : "Weighting turned off.");
       if (S.view === "analyze") rebuild(); else render();
     } catch (err) { fail(err); render(); }
   };
 }
 
-// ---------------------------------------------------------------- sidebar
+// ---------------------------------------------------------------- variables pane
 function varByName(n) { return S.ds.variables.find((v) => v.name === n); }
 function mrByName(n) { return (S.ds.mr_sets || []).find((m) => m.name === n); }
 const isMR = (n) => typeof n === "string" && n.startsWith("$") && !!mrByName(n);
@@ -369,23 +694,28 @@ function renderSidebar() {
   const sb = $("#sidebar");
   if (!sb.dataset.ready) {
     sb.innerHTML = `
-      <div class="side-head">
-        <div class="side-title"><h3>Variables</h3><span class="muted" id="var-count"></span></div>
-        <div class="search">${ICON.search}<input id="var-search" placeholder="Search questions or names" autocomplete="off"></div>
-      </div>
-      <div class="side-hint" id="side-hint"></div>
-      <div class="var-list" id="var-list"></div>`;
+      <div class="pane-title">Variables <span class="count" id="var-count"></span>
+        <span class="right"><button class="icon-btn" data-cmd="mr" title="Define a multiple-response question">${ICON.mr}</button></span></div>
+      <div class="side-tools"><div class="search">${ICON.search}<input id="var-search" placeholder="Filter by name or label" autocomplete="off" spellcheck="false"></div></div>
+      <div class="vhead"><input type="checkbox" id="check-all" title="Tick all variables shown"><span></span><span>Name</span><span>Label</span><span></span></div>
+      <div class="var-list" id="var-list"></div>
+      <div class="selbar" id="selbar" hidden></div>
+      <div class="side-hint" id="side-hint"></div>`;
     sb.dataset.ready = "1";
     $("#var-search").oninput = (e) => { S.search = e.target.value; renderVarList(); };
+    $("#check-all").onchange = (e) => {
+      const names = sidebarItems().items.map((it) => (it.type === "mr" ? it.m.name : it.v.name));
+      names.forEach((n) => (e.target.checked ? S.checked.add(n) : S.checked.delete(n)));
+      renderVarList();
+    };
+    sb.querySelector(".pane-title [data-cmd]").onclick = (e) => run(e.currentTarget.dataset.cmd);
   }
   $("#var-search").value = S.search;
   $("#side-hint").textContent = S.view === "analyze"
-    ? "Click a question to add its table. Use + Col to cross it with others."
-    : "Click a variable to see its details.";
+    ? "Click: table · Ctrl/Shift+click or tick: select several"
+    : "Click: properties · Double-click: table · Tick: select several";
   renderVarList();
 }
-
-S.expanded = new Set();
 
 function sidebarItems() {
   // variables in file order, with each multiple-response set placed before its first option
@@ -414,45 +744,56 @@ function sidebarItems() {
   return { items, shown, q };
 }
 
+let LIST_ORDER = [];
 function renderVarList() {
   const { items, shown, q } = sidebarItems();
-  $("#var-count").textContent = q ? `${shown} of ${S.ds.n_cols}` : S.ds.n_cols;
+  $("#var-count").textContent = q ? `${shown} of ${S.ds.n_cols}` : `(${S.ds.n_cols})`;
   const list = $("#var-list");
-  if (!items.length) { list.innerHTML = `<div class="empty-list">No variable matches “${esc(S.search)}”.</div>`; return; }
+  LIST_ORDER = items.map((it) => (it.type === "mr" ? it.m.name : it.v.name));
+  const allTicked = LIST_ORDER.length && LIST_ORDER.every((n) => S.checked.has(n));
+  $("#check-all").checked = !!allTicked;
+  $("#check-all").indeterminate = !allTicked && LIST_ORDER.some((n) => S.checked.has(n));
+  if (!items.length) { list.innerHTML = `<div class="empty-list">No variable matches “${esc(S.search)}”.</div>`; renderSelbar(); return; }
   const analyze = S.view === "analyze";
   list.innerHTML = items.map((it) => {
     if (it.type === "mr") {
       const m = it.m, inRows = S.rows.includes(m.name), open = S.expanded.has(m.name) || !!q;
+      const on = S.checked.has(m.name);
       return `
-      <div class="var mr ${inRows ? "active" : ""}" role="button" tabindex="0" draggable="true" data-var="${esc(m.name)}" title="${esc(m.title)} · multiple response, ${m.n_options} options">
-        <button class="caret ${open ? "open" : ""}" data-act="expand" title="${open ? "Hide" : "Show"} the options"><svg class="i" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+      <div class="vrow mr ${inRows && analyze ? "active" : ""} ${on ? "checked" : ""}" tabindex="0" draggable="true" data-var="${esc(m.name)}" title="${esc(m.title)} · multiple response, ${m.n_options} options${m.kind === "split" ? " (from " + esc(m.source) + ")" : ""}">
+        <input type="checkbox" data-tick ${on ? "checked" : ""}>
         <span class="vicon k-mr">${ICON.mr}</span>
-        <span class="vtitle">${esc(m.title)}</span>
-        <span class="vname">${m.n_options} options</span>
-        ${analyze ? `${inRows ? '<span class="vbadge">Row</span>' : ""}<span class="vactions">
-          <button class="vact ${inRows ? "on" : ""}" data-act="row" title="One table with all the options">Row</button>
-          ${m.kind === "dummies" ? `<button class="vact" data-act="ungroup" title="Stop treating these as one question">Ungroup</button>` : ""}</span>` : ""}
+        <span class="vn"><button class="caret ${open ? "open" : ""}" data-act="expand" title="${open ? "Hide" : "Show"} the options">${ICON.caret}</button>${esc(m.name)}</span>
+        <span class="vl">${esc(m.title)}</span>
+        <span class="tags">${analyze && inRows ? '<span class="vbadge">R</span>' : ""}
+          ${analyze ? `<button class="vact ${inRows ? "on" : ""}" data-act="row" title="One table with all the options">Row</button>` : ""}
+          <button class="vact" data-act="ungroup" title="Stop treating these as one question">Ungroup</button></span>
       </div>`;
     }
     const v = it.v;
-    const inRows = S.rows.includes(v.name), inCols = S.cols.includes(v.name);
+    const inRows = S.rows.includes(v.name), inCols = S.cols.includes(v.name), on = S.checked.has(v.name);
     const active = analyze ? inRows || inCols : S.selected === v.name;
-    const badge = inRows ? '<span class="vbadge">Row</span>' : inCols ? '<span class="vbadge col">Col</span>' : "";
+    const badge = analyze ? (inRows ? '<span class="vbadge">R</span>' : inCols ? '<span class="vbadge col">C</span>' : "") : "";
     return `
-    <div class="var ${it.child ? "child" : ""} ${active ? "active" : ""}" role="button" tabindex="0" draggable="true" data-var="${esc(v.name)}" ${it.source && analyze ? `data-set="${esc(it.set)}"` : ""} title="${esc(v.title)}${v.label ? " (" + esc(v.name) + ")" : ""} · ${it.source ? "the answers as one text (e.g. “1 3 5”)" : esc(v.kind_name)}">
+    <div class="vrow ${it.child ? "child" : ""} ${active ? "active" : ""} ${on ? "checked" : ""}" tabindex="0" draggable="true" data-var="${esc(v.name)}" ${it.source && analyze ? `data-set="${esc(it.set)}"` : ""} title="${esc(v.name)}${v.label ? ": " + esc(v.label) : ""} · ${it.source ? "the answers as one text (e.g. “1 3 5”)" : esc(v.kind_name)}${v.binary ? " · yes/no" : ""}">
+      <input type="checkbox" data-tick ${on ? "checked" : ""}>
       <span class="vicon k-${v.kind}">${ICON[v.kind]}</span>
-      <span class="vtitle">${esc(v.title)}</span>
-      ${it.source ? `<span class="vname">${esc(v.name)} · all answers</span>` : v.label ? `<span class="vname">${esc(v.name)}</span>` : ""}
-      ${analyze ? `${badge}<span class="vactions">
+      <span class="vn">${esc(v.name)}</span>
+      <span class="vl">${esc(v.label || (it.source ? "all answers" : ""))}</span>
+      <span class="tags">${badge}${analyze ? `
         <button class="vact ${inRows ? "on" : ""}" data-act="row" title="Show a table for this question">Row</button>
-        <button class="vact ${inCols ? "on" : ""}" data-act="col" title="Split other tables by this">+ Col</button></span>` : ""}
+        <button class="vact ${inCols ? "on" : ""}" data-act="col" title="Split other tables by this">Col</button>` : ""}</span>
     </div>`;
   }).join("");
-  list.querySelectorAll(".var").forEach((el) => {
-    const name = el.dataset.set || el.dataset.var;
+  list.querySelectorAll(".vrow").forEach((el) => {
+    const own = el.dataset.var, name = el.dataset.set || own;
     el.onclick = (e) => {
       const act = e.target.closest("[data-act]")?.dataset.act;
-      if (act === "expand" || (isMR(name) && S.view !== "analyze")) {
+      if (e.target.matches("[data-tick]") || e.ctrlKey || e.metaKey || e.shiftKey) {
+        if (!e.target.matches("[data-tick]")) e.preventDefault();
+        return tickVar(own, e.shiftKey, e.target.matches("[data-tick]") ? e.target.checked : undefined);
+      }
+      if (act === "expand" || (isMR(name) && S.view !== "analyze" && act !== "ungroup")) {
         S.expanded.has(name) ? S.expanded.delete(name) : S.expanded.add(name);
         return renderVarList();
       }
@@ -462,44 +803,197 @@ function renderVarList() {
         else toggleIn("rows", name);
       } else selectVar(name);
     };
-    el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); el.click(); } };
-    el.ondragstart = (e) => { e.dataTransfer.setData("text/qa-var", name); e.dataTransfer.effectAllowed = "copy"; el.classList.add("dragging"); };
+    el.ondblclick = (e) => {
+      if (S.view !== "data" || e.target.closest("[data-act], [data-tick]")) return;
+      if (!S.rows.includes(name)) S.rows = [...S.rows, name];
+      S.cols = S.cols.filter((n) => n !== name);
+      setView("analyze"); rebuild();
+    };
+    el.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); el.click(); } if (e.key === " ") { e.preventDefault(); tickVar(own, e.shiftKey); } };
+    el.ondragstart = (e) => {
+      const many = S.checked.has(own) && S.checked.size > 1 ? [...S.checked] : [name];
+      e.dataTransfer.setData("text/qa-vars", JSON.stringify(many)); e.dataTransfer.effectAllowed = "copy"; el.classList.add("dragging");
+    };
     el.ondragend = () => el.classList.remove("dragging");
   });
+  renderSelbar();
+}
+
+function tickVar(name, range, value) {
+  if (range && S.anchor && LIST_ORDER.includes(S.anchor)) {
+    const a = LIST_ORDER.indexOf(S.anchor), b = LIST_ORDER.indexOf(name);
+    LIST_ORDER.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((n) => S.checked.add(n));
+  } else {
+    const on = value === undefined ? !S.checked.has(name) : value;
+    on ? S.checked.add(name) : S.checked.delete(name);
+    S.anchor = name;
+  }
+  renderVarList(); renderMenubar();
+}
+
+function renderSelbar() {
+  const bar = $("#selbar");
+  const names = [...S.checked].filter((n) => varByName(n) || mrByName(n));
+  S.checked = new Set(names);
+  if (!names.length) { bar.hidden = true; return; }
+  const vars = names.filter((n) => !isMR(n)).map(varByName);
+  const bins = vars.filter((v) => v.binary);
+  const codes = vars.length === 1 && vars[0].code_list && names.length === 1;
+  bar.hidden = false;
+  bar.innerHTML = `<div class="what"><span>${plural(names.length, "variable")} ticked</span><button class="link" id="sel-clear">Clear</button></div>
+    <button class="btn btn-sm" id="sel-rows" title="A table for each">Add to rows</button>
+    <button class="btn btn-sm" id="sel-cols" title="Split the tables by these">Add to columns</button>
+    ${codes ? `<button class="btn btn-sm btn-primary" id="sel-split" title="Answers like “1 3 5” become one multiple-response table">Split codes into multiple response</button>`
+      : `<button class="btn btn-sm ${bins.length >= 2 && bins.length === names.length ? "btn-primary" : ""}" id="sel-mr" title="These are the options of one select-all-that-apply question">Combine as multiple response…</button>`}`;
+  $("#sel-clear").onclick = () => { S.checked.clear(); renderVarList(); renderMenubar(); };
+  $("#sel-rows").onclick = () => addChecked("rows");
+  $("#sel-cols").onclick = () => addChecked("cols");
+  $("#sel-split") && ($("#sel-split").onclick = () => makeSplit(vars[0].name));
+  $("#sel-mr") && ($("#sel-mr").onclick = () => {
+    const notBin = names.filter((n) => isMR(n) || !varByName(n).binary);
+    if (notBin.length) return toast(`Only yes/no variables can be combined. Not yes/no: ${notBin.slice(0, 4).join(", ")}${notBin.length > 4 ? "…" : ""}`, "error");
+    if (bins.length < 2) return toast("Tick at least two yes/no variables to combine.", "error");
+    combineDialog(bins.map((v) => v.name));
+  });
+}
+
+function addChecked(which) {
+  let names = [...S.checked].filter((n) => varByName(n) || mrByName(n));
+  if (which === "cols") {
+    const mr = names.filter(isMR);
+    if (mr.length) toast("Multiple-response questions can only go in Rows; they were left out.", "error");
+    names = names.filter((n) => !isMR(n));
+  }
+  const other = which === "rows" ? "cols" : "rows";
+  S[other] = S[other].filter((n) => !names.includes(n));
+  S[which] = [...S[which], ...names.filter((n) => !S[which].includes(n))];
+  S.checked.clear();
+  S.view = "analyze";
+  render(); renderMenubar(); rebuild();
 }
 
 async function ungroupMR(name) {
   try {
     S.ds = (await api(`/api/mrset/${encodeURIComponent(name)}/delete`, {})).dataset;
     S.rows = S.rows.filter((n) => n !== name);
+    S.checked.delete(name);
     toast("The options are separate variables again.");
     rebuild();
   } catch (e) { fail(e); }
 }
 
+async function makeSplit(source, title = "") {
+  try {
+    const res = await api("/api/mrset", { source, title });
+    S.ds = res.dataset;
+    S.checked.clear();
+    S.rows = [...S.rows.filter((n) => n !== source), res.name];
+    S.view = "analyze";
+    toast(`Made a multiple-response question from ${source}.`);
+    render(); renderMenubar(); rebuild();
+  } catch (e) { fail(e); }
+}
+
+async function makeSet(members, title) {
+  const res = await api("/api/mrset", { members, title });
+  S.ds = res.dataset;
+  const first = S.rows.findIndex((n) => members.includes(n));
+  S.rows = S.rows.filter((n) => !members.includes(n));
+  S.rows.splice(first < 0 ? S.rows.length : first, 0, res.name);
+  S.checked.clear();
+  S.view = "analyze";
+  toast(`Combined ${members.length} variables into one multiple-response question.`);
+  render(); renderMenubar(); rebuild();
+}
+
 function combineDialog(members) {
-  const titles = members.map(titleOf);
-  modal(`
-    <h3>Combine into one multiple-response table</h3>
-    <p>Use this when these ${members.length} yes/no variables are the options of one “select all that apply” question. You'll get one table that shows how many people chose each option.</p>
+  const vars = members.map(varByName);
+  modal(dlg("Combine as multiple response", `
+    <p>Use this when these ${members.length} yes/no variables are the options of one “select all that apply” question. You get one table, like Stata's mrtab: how many people chose each option.</p>
     <div class="field"><label for="mr-title">Question</label>
-      <input id="mr-title" class="input" placeholder="e.g. Which keyboards do you use?" value=""></div>
-    <p class="muted" style="margin:10px 0 0;font-size:12.5px">Options: ${esc(titles.slice(0, 6).join(", "))}${titles.length > 6 ? "…" : ""}</p>
-    <div class="actions"><button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="mr-ok">Combine</button></div>`,
+      <input id="mr-title" class="input" placeholder="e.g. Which keyboards do you use?"></div>
+    <div class="field"><label>Options (${members.length})</label>
+      <div class="pick-list" style="height:auto;max-height:180px">${vars.map((v) => `<div class="pick"><span></span><span class="vn">${esc(v.name)}</span><span class="vl">${esc(v.label)}</span></div>`).join("")}</div></div>`,
+  `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="mr-ok">Combine</button>`),
   (m) => {
     $("#mr-title", m).focus();
     $("#mr-ok", m).onclick = async () => {
-      try {
-        const res = await api("/api/mrset", { members, title: $("#mr-title", m).value });
-        closeModal();
-        S.ds = res.dataset;
-        const first = S.rows.findIndex((n) => members.includes(n));
-        S.rows = S.rows.filter((n) => !members.includes(n));
-        S.rows.splice(Math.max(0, first), 0, res.name);
-        rebuild();
-      } catch (e) { fail(e); }
+      try { await makeSet(members, $("#mr-title", m).value); closeModal(); } catch (e) { fail(e); }
     };
   });
+}
+
+// Data › Define multiple response: pick yes/no variables (filter + tick all shown), or one answer-code variable
+function mrDialog(tab = "dummies") {
+  const bins = S.ds.variables.filter((v) => v.binary);
+  const codeVars = S.ds.variables.filter((v) => v.code_list);
+  const sets = S.ds.mr_sets || [];
+  const picked = new Set([...S.checked].filter((n) => varByName(n)?.binary));
+  let filter = "", source = codeVars[0]?.name || "";
+  const body = () => {
+    if (tab === "dummies") {
+      const q = filter.trim().toLowerCase();
+      const shown = bins.filter((v) => !q || v.name.toLowerCase().includes(q) || v.label.toLowerCase().includes(q));
+      return `<p>Tick the yes/no (0/1) variables that are the options of one select-all question. Tip: type the question's stem, e.g. <span class="mono">q8_5</span>, then tick all shown.</p>
+        <div style="display:flex;gap:6px;align-items:center"><div class="search" style="flex:1">${ICON.search}<input id="mr-filter" placeholder="Filter yes/no variables" value="${esc(filter)}" spellcheck="false"></div>
+          <label class="check"><input type="checkbox" id="mr-all" ${shown.length && shown.every((v) => picked.has(v.name)) ? "checked" : ""}>Tick all shown</label></div>
+        <div class="pick-list" id="mr-list">${shown.length ? shown.map((v) => `
+          <label class="pick ${picked.has(v.name) ? "on" : ""}"><input type="checkbox" data-pick="${esc(v.name)}" ${picked.has(v.name) ? "checked" : ""}><span class="vn">${esc(v.name)}</span><span class="vl">${esc(v.label)}</span></label>`).join("")
+          : `<div class="empty-list">${bins.length ? "No yes/no variable matches." : "This file has no yes/no (0/1) variables."}</div>`}</div>
+        <div class="field"><label for="mr-title">Question</label><input id="mr-title" class="input" placeholder="e.g. Sources of income (select all that apply)"></div>`;
+    }
+    if (tab === "split") {
+      return `<p>Some tools save a select-all question in one variable, with the chosen answers as codes, e.g. <span class="mono">1 3 5</span>. Choose that variable to count each code as an option.</p>
+        <div class="pick-list">${codeVars.length ? codeVars.map((v) => `
+          <label class="pick ${source === v.name ? "on" : ""}"><input type="radio" name="mr-src" value="${esc(v.name)}" ${source === v.name ? "checked" : ""}><span class="vn">${esc(v.name)}</span><span class="vl">${esc(v.label)}</span></label>`).join("")
+          : '<div class="empty-list">No variable in this file holds answer codes like “1 3 5”.</div>'}</div>
+        <div class="field"><label for="mr-title">Question (optional)</label><input id="mr-title" class="input" placeholder="Uses the variable label if left empty"></div>`;
+    }
+    return `<p>Multiple-response questions defined for this file. They are saved in the project file.</p>
+      <div class="pick-list">${sets.length ? sets.map((s) => `
+        <div class="pick" style="grid-template-columns:minmax(80px,30%) 1fr auto"><span class="vn">${esc(s.name)}</span><span class="vl">${esc(s.title)} <span class="muted">· ${s.n_options} options</span></span>
+          <button class="btn btn-sm" data-remove-set="${esc(s.name)}">Ungroup</button></div>`).join("")
+        : '<div class="empty-list">None yet.</div>'}</div>`;
+  };
+  const actions = () => tab === "sets" ? `<button class="btn" data-close>Close</button>`
+    : `<span class="left muted" id="mr-count"></span><button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="mr-ok">${tab === "split" ? "Make table" : "Combine"}</button>`;
+  const draw = (m) => {
+    $(".modal-body", m).innerHTML = `<div class="tabs">
+        <button data-tab="dummies" class="${tab === "dummies" ? "on" : ""}">Yes/no variables</button>
+        <button data-tab="split" class="${tab === "split" ? "on" : ""}">One variable with codes</button>
+        <button data-tab="sets" class="${tab === "sets" ? "on" : ""}">Defined (${sets.length})</button></div>${body()}`;
+    $(".actions", m).innerHTML = actions();
+    wire(m);
+  };
+  const count = (m) => { const c = $("#mr-count", m); if (c && tab === "dummies") c.textContent = `${picked.size} ticked`; };
+  const wire = (m) => {
+    m.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { tab = b.dataset.tab; draw(m); });
+    const f = $("#mr-filter", m);
+    if (f) { f.oninput = () => { filter = f.value; const pos = f.selectionStart; draw(m); const g = $("#mr-filter", m); g.focus(); g.setSelectionRange(pos, pos); }; }
+    $("#mr-all", m) && ($("#mr-all", m).onchange = (e) => {
+      const q = filter.trim().toLowerCase();
+      bins.filter((v) => !q || v.name.toLowerCase().includes(q) || v.label.toLowerCase().includes(q))
+        .forEach((v) => (e.target.checked ? picked.add(v.name) : picked.delete(v.name)));
+      draw(m);
+    });
+    m.querySelectorAll("[data-pick]").forEach((c) => c.onchange = () => {
+      c.checked ? picked.add(c.dataset.pick) : picked.delete(c.dataset.pick);
+      c.closest(".pick").classList.toggle("on", c.checked); count(m);
+    });
+    m.querySelectorAll("input[name=mr-src]").forEach((r) => r.onchange = () => { source = r.value; m.querySelectorAll(".pick").forEach((p) => p.classList.toggle("on", p.contains(r))); });
+    m.querySelectorAll("[data-remove-set]").forEach((b) => b.onclick = async () => { closeModal(); await ungroupMR(b.dataset.removeSet); });
+    count(m);
+    $("#mr-ok", m) && ($("#mr-ok", m).onclick = async () => {
+      const title = $("#mr-title", m)?.value || "";
+      try {
+        if (tab === "split") { if (!source) return; closeModal(); await makeSplit(source, title); return; }
+        const members = S.ds.variables.map((v) => v.name).filter((n) => picked.has(n)); // file order
+        if (members.length < 2) return toast("Tick at least two variables.", "error");
+        await makeSet(members, title); closeModal();
+      } catch (e) { fail(e); }
+    });
+  };
+  modal(dlg("Multiple response", "", ""), draw, null, "wide");
 }
 
 function toggleIn(which, name) {
@@ -511,34 +1005,34 @@ function toggleIn(which, name) {
   rebuild();
 }
 
-// ---------------------------------------------------------------- data view
-const ROW_H = 30, COL_W = 168, NUM_W = 64, CHUNK = 200;
+// ---------------------------------------------------------------- data editor
+const COL_W = 140, NUM_W = 56, HEAD_H = 38, CHUNK = 200;
 const gridCache = new Map(); // `${labels}:${chunk}` -> rows
 
 function renderData() {
-  const ds = S.ds;
+  const ds = S.ds, RH = rowH();
   $("#main").innerHTML = `
     <div class="grid-wrap">
       <div class="grid-toolbar">
-        <div class="segmented" id="lbl-toggle">
-          <button data-l="1" class="${S.labels ? "on" : ""}">Show labels</button>
-          <button data-l="0" class="${!S.labels ? "on" : ""}">Show codes</button>
-        </div>
-        <span class="muted">${ds.file_label ? esc(ds.file_label) + " · " : ""}Click a column to see its details.</span>
+        <span class="segmented" id="lbl-toggle">
+          <button data-l="1" class="${S.labels ? "on" : ""}">Labels</button>
+          <button data-l="0" class="${!S.labels ? "on" : ""}">Codes</button>
+        </span>
+        <span class="muted grid-note">${ds.file_label ? esc(ds.file_label) + " · " : ""}Click a column header for its properties.</span>
         <span class="spacer"></span>
-        <button class="btn btn-primary" id="go-analyze">${ICON.spark}<span>Make tables</span></button>
+        <button class="btn btn-sm btn-primary" id="go-analyze">Make tables ${ICON.arrow}</button>
       </div>
       <div class="grid-scroll" id="grid-scroll">
-        <div class="grid-inner" id="grid-inner" style="width:${NUM_W + ds.n_cols * COL_W}px;height:${48 + ds.n_rows * ROW_H}px">
+        <div class="grid-inner" id="grid-inner" style="width:${NUM_W + ds.n_cols * COL_W}px;height:${HEAD_H + ds.n_rows * RH}px">
           <div class="grid-head" id="grid-head" style="width:${NUM_W + ds.n_cols * COL_W}px"><div class="gcorner"></div></div>
           <div id="grid-body"></div>
         </div>
       </div>
     </div>`;
-  $("#lbl-toggle").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.labels = b.dataset.l === "1"; renderData(); };
+  $("#lbl-toggle").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.labels = b.dataset.l === "1"; renderData(); renderMenubar(); };
   $("#go-analyze").onclick = () => {
     if (S.selected && !S.rows.length) S.rows = [S.selected];
-    S.view = "analyze"; render(); if (S.rows.length) rebuild();
+    setView("analyze"); if (S.rows.length) rebuild();
   };
   const sc = $("#grid-scroll");
   let raf = 0;
@@ -547,29 +1041,25 @@ function renderData() {
   drawGrid();
 }
 
-function visibleCols(sc) {
-  const first = Math.max(0, Math.floor((sc.scrollLeft) / COL_W) - 1);
-  const last = Math.min(S.ds.n_cols - 1, Math.ceil((sc.scrollLeft + sc.clientWidth) / COL_W) + 1);
-  return [first, last];
-}
-
 function drawGrid() {
   const sc = $("#grid-scroll");
   if (!sc || !S.ds) return;
+  const RH = rowH();
   const vars = S.ds.variables;
-  const [c0, c1] = visibleCols(sc);
+  const c0 = Math.max(0, Math.floor(sc.scrollLeft / COL_W) - 1);
+  const c1 = Math.min(S.ds.n_cols - 1, Math.ceil((sc.scrollLeft + sc.clientWidth) / COL_W) + 1);
   const head = $("#grid-head");
   let h = '<div class="gcorner"></div>';
   for (let j = c0; j <= c1; j++) {
     const v = vars[j];
-    h += `<div class="gh ${S.selected === v.name ? "sel" : ""}" data-var="${esc(v.name)}" style="left:${NUM_W + j * COL_W}px;width:${COL_W}px" title="${esc(v.title)}"><b>${esc(v.name)}</b><small>${esc(v.label || v.kind_name)}</small></div>`;
+    h += `<div class="gh ${S.selected === v.name ? "sel" : ""}" data-var="${esc(v.name)}" style="left:${NUM_W + j * COL_W}px;width:${COL_W}px" title="${esc(v.name)}${v.label ? ": " + esc(v.label) : ""}"><b>${esc(v.name)}</b><small>${esc(v.label || v.kind_name)}</small></div>`;
   }
   head.innerHTML = h;
   head.querySelectorAll(".gh").forEach((el) => el.onclick = () => selectVar(el.dataset.var));
 
-  const top = Math.max(0, sc.scrollTop - 48);
-  const r0 = Math.max(0, Math.floor(top / ROW_H) - 5);
-  const r1 = Math.min(S.ds.n_rows - 1, Math.ceil((top + sc.clientHeight) / ROW_H) + 5);
+  const top = Math.max(0, sc.scrollTop - HEAD_H);
+  const r0 = Math.max(0, Math.floor(top / RH) - 5);
+  const r1 = Math.min(S.ds.n_rows - 1, Math.ceil((top + sc.clientHeight) / RH) + 5);
   const need = new Set();
   for (let k = Math.floor(r0 / CHUNK); k <= Math.floor(r1 / CHUNK); k++) need.add(k);
   const missing = [...need].filter((k) => !gridCache.has(`${S.labels}:${k}`));
@@ -578,25 +1068,27 @@ function drawGrid() {
       .then((d) => gridCache.set(`${S.labels}:${k}`, d.rows)))).then(drawGrid).catch(fail);
   }
   const numeric = vars.map((v) => v.kind === "numeric" || (!S.labels && v.kind === "categorical"));
+  const labelled = vars.map((v) => S.labels && v.has_value_labels);
   let b = "";
   for (let i = r0; i <= r1; i++) {
     const chunk = gridCache.get(`${S.labels}:${Math.floor(i / CHUNK)}`);
     const row = chunk ? chunk[i % CHUNK] : null;
-    b += `<div class="grow" style="top:${48 + i * ROW_H}px;width:${NUM_W + S.ds.n_cols * COL_W}px"><div class="gnum">${i + 1}</div>`;
+    b += `<div class="grow" style="top:${HEAD_H + i * RH}px;height:${RH}px;line-height:${RH}px;width:${NUM_W + S.ds.n_cols * COL_W}px"><div class="gnum">${i + 1}</div>`;
     for (let j = c0; j <= c1; j++) {
       const val = row ? row[j] : "";
       const sel = S.selected === vars[j].name ? " sel" : "";
-      b += `<div class="gc${numeric[j] ? " num" : ""}${row && val === "" ? " na" : ""}${sel}" style="left:${NUM_W + j * COL_W}px;width:${COL_W}px">${row ? (val === "" ? "·" : esc(val)) : ""}</div>`;
+      b += `<div class="gc${numeric[j] ? " num" : ""}${labelled[j] ? " lab" : ""}${row && val === "" ? " na" : ""}${sel}" style="left:${NUM_W + j * COL_W}px;width:${COL_W}px;height:${RH}px">${row ? (val === "" ? "." : esc(val)) : ""}</div>`;
     }
     b += "</div>";
   }
   $("#grid-body").innerHTML = b;
 }
 
-function selectVar(name) {
-  S.selected = S.selected === name && !$("#drawer").hidden ? null : name;
+function selectVar(name, keep) {
+  S.selected = !keep && S.selected === name && !$("#drawer").hidden ? null : name;
+  if (S.selected) S.panes.drawer = true;
   if (S.view === "data") { renderVarList(); drawGrid(); scrollToVar(name); }
-  renderDrawer();
+  renderDrawer(); renderMenubar();
 }
 
 function scrollToVar(name) {
@@ -607,13 +1099,13 @@ function scrollToVar(name) {
   if (x < sc.scrollLeft + NUM_W || x + COL_W > sc.scrollLeft + sc.clientWidth) sc.scrollLeft = Math.max(0, x - NUM_W - 40);
 }
 
-// ---------------------------------------------------------------- details drawer
+// ---------------------------------------------------------------- properties pane
 async function renderDrawer() {
   const dr = $("#drawer");
-  if (!S.ds || !S.selected || S.view !== "data") { dr.hidden = true; $("#rs-drawer").hidden = true; return; }
+  if (!S.ds || !S.selected || S.view !== "data" || !S.panes.drawer || isMR(S.selected)) { dr.hidden = true; $("#rs-drawer").hidden = true; return; }
   const name = S.selected;
   dr.hidden = false; $("#rs-drawer").hidden = false;
-  dr.innerHTML = `<div class="loading"><span class="spinner"></span>Loading…</div>`;
+  dr.innerHTML = `<div class="pane-title">Properties</div><div class="loading"><span class="spinner"></span>Loading…</div>`;
   let v;
   try { v = await api(`/api/variable/${encodeURIComponent(name)}`); } catch (e) { fail(e); dr.hidden = true; return; }
   if (S.selected !== name) return;
@@ -622,39 +1114,47 @@ async function renderDrawer() {
   let body = "";
   if (v.summary) {
     const s = v.summary;
-    body = `<div class="drawer-sec"><h4>Summary</h4><div class="facts">
-      ${[["Average", s.mean], ["Median", s.median], ["Lowest", s.min], ["Highest", s.max], ["Std. deviation", s.sd], ["Values", s.n]]
-        .map(([k, x]) => `<div class="fact"><small>${k}</small><b>${fmtStat(x, k === "Values" ? "n" : "")}</b></div>`).join("")}
-    </div></div>`;
+    body = `<div class="drawer-sec"><h4>Summary</h4><table class="props">
+      ${[["Mean", s.mean], ["Median", s.median], ["Std. deviation", s.sd], ["Min", s.min], ["Max", s.max], ["N", s.n]]
+        .map(([k, x]) => `<tr><td>${k}</td><td>${fmtStat(x, k === "N" ? "n" : "")}</td></tr>`).join("")}
+    </table></div>`;
   } else if (v.top) {
     const max = Math.max(...v.top.map((t) => t.pct || 0), 1);
     body = `<div class="drawer-sec"><h4>Answers</h4><div class="bars">
       ${v.top.map((t) => `<div class="bar-row"><span class="lbl" title="${esc(t.label)}">${esc(t.label)}</span><span class="val">${fmtP(t.pct)}</span>
         <div class="bar-track"><div class="bar-fill" style="width:${(100 * (t.pct || 0)) / max}%"></div></div></div>`).join("")}
-    </div>${v.n_unique > v.top.length ? `<p class="muted" style="margin:10px 0 0">Showing ${v.top.length} of ${nf0.format(v.n_unique)} answers.</p>` : ""}</div>`;
+    </div>${v.n_unique > v.top.length ? `<p class="hint">Showing ${v.top.length} of ${nf0.format(v.n_unique)} answers.</p>` : ""}</div>`;
   }
   const codes = v.value_labels.length ? `<div class="drawer-sec"><h4>Value labels</h4><table class="codes">
-      ${v.value_labels.slice(0, 60).map((c) => `<tr><td>${esc(c.code)}</td><td>${esc(c.label)}</td></tr>`).join("")}</table></div>` : "";
+      ${v.value_labels.slice(0, 80).map((c) => `<tr><td>${esc(c.code)}</td><td>${esc(c.label)}</td></tr>`).join("")}</table></div>` : "";
   dr.innerHTML = `
+    <div class="pane-title">Properties<span class="right"><button class="icon-btn" id="dr-close" title="Close">${ICON.x}</button></span></div>
+    <div class="drawer-scroll">
     <div class="drawer-head">
       <span class="vicon k-${v.kind}">${ICON[v.kind]}</span>
       <div style="flex:1;min-width:0"><h3>${esc(v.title)}</h3><div class="mono muted">${esc(v.name)}</div></div>
-      <button class="icon-btn" id="dr-close" title="Close">${ICON.x}</button>
     </div>
     <div class="drawer-sec">
-      <div class="facts">
-        <div class="fact"><small>Answered</small><b>${nf0.format(valid)}</b></div>
-        <div class="fact"><small>Missing</small><b>${nf0.format(v.n_missing)}</b></div>
-      </div>
+      <table class="props">
+        <tr><td>Name</td><td class="mono">${esc(v.name)}</td></tr>
+        <tr><td>Storage</td><td class="mono">${esc(v.dtype || "")}</td></tr>
+        <tr><td>Answered</td><td>${nf0.format(valid)}</td></tr>
+        <tr><td>Missing</td><td>${nf0.format(v.n_missing)}</td></tr>
+        <tr><td>Distinct values</td><td>${nf0.format(v.n_unique)}</td></tr>
+        ${v.binary ? "<tr><td>Yes/no answer</td><td>Yes</td></tr>" : ""}
+      </table>
       <div class="field"><label for="kind-sel">Treat as</label>
         <select class="select" id="kind-sel" style="width:100%">
           ${Object.entries(kinds).map(([k, t]) => `<option value="${k}" ${v.kind === k ? "selected" : ""}>${t}${k === v.detected_kind ? " (detected)" : ""}</option>`).join("")}
         </select>
-        <p class="muted" style="margin:6px 0 0;font-size:12px">Categories get frequency tables and percentages. Numbers get averages.</p>
+        <p class="hint">Categories get frequency tables and percentages. Numbers get averages.</p>
       </div>
+      ${v.code_list ? `<div class="field"><button class="btn" id="dr-split" style="width:100%;justify-content:center">${ICON.mr}<span>Use as multiple response (split codes)</span></button>
+        <p class="hint">The answers look like codes such as “1 3 5”: one select-all question in one variable.</p></div>` : ""}
     </div>
     ${body}${codes}
-    <div class="drawer-sec"><button class="btn btn-primary" id="dr-analyze" style="width:100%;justify-content:center">${ICON.spark}<span>Make a table for this</span></button></div>`;
+    <div class="drawer-sec"><button class="btn btn-primary" id="dr-analyze" style="width:100%;justify-content:center">Make a table for this ${ICON.arrow}</button></div>
+    </div>`;
   $("#dr-close").onclick = () => { S.selected = null; renderVarList(); drawGrid(); renderDrawer(); };
   $("#kind-sel").onchange = async (e) => {
     try {
@@ -663,41 +1163,42 @@ async function renderDrawer() {
       renderSidebar(); drawGrid(); renderDrawer(); renderWeight();
     } catch (err) { fail(err); renderDrawer(); }
   };
+  $("#dr-split") && ($("#dr-split").onclick = () => makeSplit(name));
   $("#dr-analyze").onclick = () => {
     if (!S.rows.includes(name)) S.rows = [...S.rows.filter((n) => n !== name), name];
     S.cols = S.cols.filter((n) => n !== name);
-    S.view = "analyze"; render(); rebuild();
+    setView("analyze"); rebuild();
   };
 }
 
-// ---------------------------------------------------------------- analyze view
+// ---------------------------------------------------------------- tables & tests
 function renderAnalyze() {
   const main = $("#main");
+  const hasTables = S.results.some((t) => t.kind !== "error" && flagsOf(t).table);
   main.innerHTML = `
     <div class="analyze">
       <section class="builder">
         <div class="zones">
           <div class="zone" data-zone="rows">
-            <div class="zone-head"><b>Rows</b><span class="help">One table for each question</span>
+            <div class="zone-head"><b>Rows</b><span class="help">one table for each</span>
               ${S.rows.length ? `<button class="link right" data-clear="rows">Clear</button>` : ""}</div>
             <div class="chips">${chips("rows")}</div>
           </div>
           <div class="zone" data-zone="cols">
-            <div class="zone-head"><b>Columns</b><span class="help">Split the tables by</span>
+            <div class="zone-head"><b>Columns</b><span class="help">split the tables by</span>
               ${S.cols.length > 1 ? `<span class="segmented right" id="nest-toggle">
                   <button data-n="0" class="${!S.nested ? "on" : ""}" title="Each column variable gets its own block">Side by side</button>
-                  <button data-n="1" class="${S.nested ? "on" : ""}" title="Columns inside columns, e.g. sex within each district">Nested</button></span>` : ""}
+                  <button data-n="1" class="${S.nested ? "on" : ""}" title="Columns inside columns, in the order shown: the first is the outer one">Nested</button></span>` : ""}
               ${S.cols.length ? `<button class="link ${S.cols.length > 1 ? "" : "right"}" data-clear="cols">Clear</button>` : ""}</div>
             <div class="chips">${chips("cols")}</div>
           </div>
         </div>
-        ${combineBar()}
         <div class="options">
           <span class="opt">Show
             <span class="segmented" id="disp">
               <button data-d="both" class="${S.display === "both" ? "on" : ""}">N and %</button>
-              <button data-d="n" class="${S.display === "n" ? "on" : ""}">N only</button>
-              <button data-d="pct" class="${S.display === "pct" ? "on" : ""}">% only</button>
+              <button data-d="n" class="${S.display === "n" ? "on" : ""}">N</button>
+              <button data-d="pct" class="${S.display === "pct" ? "on" : ""}">%</button>
             </span></span>
           <span class="opt" ${S.cols.length ? "" : "hidden"}>Percent of
             <span class="segmented" id="pctsel">
@@ -705,10 +1206,11 @@ function renderAnalyze() {
               <button data-p="r" class="${S.pct === "r" ? "on" : ""}" title="Each row adds up to 100%">Row</button>
               <button data-p="t" class="${S.pct === "t" ? "on" : ""}" title="All cells add up to 100%">Total</button>
             </span></span>
-          <label class="switch" title="Add a row for people who did not answer"><input type="checkbox" id="miss" ${S.showMissing ? "checked" : ""}><span class="track"></span>Missing</label>
-          <label class="switch" title="Shade cells by their percentage to spot patterns" ${S.cols.length ? "" : "hidden"}><input type="checkbox" id="heat" ${S.heat ? "checked" : ""}><span class="track"></span>Highlight</label>
+          <label class="check" title="Add a row for people who did not answer"><input type="checkbox" id="miss" ${S.showMissing ? "checked" : ""}>Missing</label>
+          <label class="check" title="Shade cells by their percentage to spot patterns" ${S.cols.length ? "" : "hidden"}><input type="checkbox" id="heat" ${PREFS.heat ? "checked" : ""}>Highlight</label>
+          <label class="check" title="Show the recommended chart next to each table"><input type="checkbox" id="charts" ${PREFS.charts ? "checked" : ""}>Charts</label>
           <span class="spacer"></span>
-          <button class="btn btn-primary" id="export-btn" ${S.results.some((t) => t.kind !== "error") ? "" : "disabled"}>${ICON.excel}<span>Export to Excel</span></button>
+          <button class="btn btn-primary" id="export-btn" ${hasTables ? "" : "disabled"}>${ICON.excel}<span>Export to Excel</span></button>
         </div>
       </section>
       <div id="results-area"></div>
@@ -717,24 +1219,15 @@ function renderAnalyze() {
   renderResults();
 }
 
-function combineBar() {
-  const bins = S.rows.filter((n) => !isMR(n) && varByName(n)?.binary);
-  if (bins.length < 2) return "";
-  return `<div class="combine-bar">${ICON.mr}<span><b>${bins.length} of your rows are yes/no answers.</b> If they are options of one “select all that apply” question, show them in one table.</span>
-    <button class="btn btn-sm" id="combine-btn">Combine into one table</button></div>`;
-}
-
 function chips(which) {
   const list = S[which];
   if (!list.length) {
     return `<div class="zone-empty">${which === "rows"
-      ? "Click questions in the list on the left, or drag them here."
-      : "Optional. Drag a question here, or use “+ Column” in the list."}</div>`;
+      ? "Click variables in the list, tick several and use “Add to rows”, or drag them here."
+      : "Optional. Drag a variable here, or use “Col” in the list."}</div>`;
   }
-  return list.map((n) => {
-    return `<span class="chip ${which === "cols" ? "col" : ""} ${isMR(n) ? "mrchip" : ""}" draggable="true" data-chip="${esc(n)}" data-from="${which}" title="${esc(titleOf(n))}">
-      ${isMR(n) ? ICON.mr : ""}<span>${esc(titleOf(n))}</span><button data-remove="${esc(n)}" data-from="${which}" title="Remove">${ICON.x}</button></span>`;
-  }).join("");
+  return list.map((n, i) => `<span class="chip ${which === "cols" ? "col" : ""}" draggable="true" data-chip="${esc(n)}" data-from="${which}" title="${esc(n)}: ${esc(titleOf(n))}">
+      ${which === "cols" && S.nested && list.length > 1 ? `<span class="ord">${i + 1}</span>` : ""}${isMR(n) ? ICON.mr : ""}<span>${esc(titleOf(n))}</span><button data-remove="${esc(n)}" data-from="${which}" title="Remove">${ICON.x}</button></span>`).join("");
 }
 
 function wireBuilder() {
@@ -743,21 +1236,33 @@ function wireBuilder() {
     S[b.dataset.from] = S[b.dataset.from].filter((n) => n !== b.dataset.remove); rebuild();
   });
   main.querySelectorAll("[data-clear]").forEach((b) => b.onclick = () => { S[b.dataset.clear] = []; rebuild(); });
-  main.querySelectorAll("[data-chip]").forEach((c) => c.ondragstart = (e) => {
-    e.dataTransfer.setData("text/qa-var", c.dataset.chip); e.dataTransfer.setData("text/qa-from", c.dataset.from);
+  main.querySelectorAll("[data-chip]").forEach((c) => {
+    c.ondragstart = (e) => { e.dataTransfer.setData("text/qa-vars", JSON.stringify([c.dataset.chip])); e.dataTransfer.setData("text/qa-from", c.dataset.from); };
+    // dropping a chip on another chip in the same box puts it before that one (reorders nesting)
+    c.ondragover = (e) => { if ([...e.dataTransfer.types].includes("text/qa-from")) e.preventDefault(); };
+    c.ondrop = (e) => {
+      const from = e.dataTransfer.getData("text/qa-from");
+      const name = JSON.parse(e.dataTransfer.getData("text/qa-vars") || "[]")[0];
+      if (from !== c.dataset.from || !name || name === c.dataset.chip) return;
+      e.preventDefault(); e.stopPropagation();
+      const list = S[from].filter((n) => n !== name);
+      list.splice(list.indexOf(c.dataset.chip), 0, name);
+      S[from] = list; rebuild();
+    };
   });
   main.querySelectorAll(".zone").forEach((z) => {
-    z.ondragover = (e) => { if ([...e.dataTransfer.types].includes("text/qa-var")) { e.preventDefault(); z.classList.add("over"); } };
+    z.ondragover = (e) => { if ([...e.dataTransfer.types].includes("text/qa-vars")) { e.preventDefault(); z.classList.add("over"); } };
     z.ondragleave = () => z.classList.remove("over");
     z.ondrop = (e) => {
       z.classList.remove("over");
-      const name = e.dataTransfer.getData("text/qa-var");
-      if (!name) return;
+      let names = JSON.parse(e.dataTransfer.getData("text/qa-vars") || "[]");
+      if (!names.length) return;
       e.preventDefault(); e.stopPropagation();
       const to = z.dataset.zone, other = to === "rows" ? "cols" : "rows";
-      if (to === "cols" && isMR(name)) return toast("A multiple-response question can only go in Rows.", "error");
-      S[other] = S[other].filter((n) => n !== name);
-      if (!S[to].includes(name)) S[to] = [...S[to], name];
+      if (to === "cols" && names.some(isMR)) { toast("A multiple-response question can only go in Rows.", "error"); names = names.filter((n) => !isMR(n)); }
+      S[other] = S[other].filter((n) => !names.includes(n));
+      S[to] = [...S[to], ...names.filter((n) => !S[to].includes(n))];
+      if (names.length > 1) S.checked.clear();
       rebuild();
     };
   });
@@ -765,16 +1270,16 @@ function wireBuilder() {
   $("#disp").onclick = (e) => { const b = e.target.closest("button"); if (b) { S.display = b.dataset.d; renderAnalyze(); } };
   $("#pctsel") && ($("#pctsel").onclick = (e) => { const b = e.target.closest("button"); if (b) { S.pct = b.dataset.p; renderAnalyze(); } });
   $("#miss").onchange = (e) => { S.showMissing = e.target.checked; rebuild(); };
-  $("#heat").onchange = (e) => { S.heat = e.target.checked; renderResults(); };
+  $("#heat").onchange = (e) => setPref("heat", e.target.checked);
+  $("#charts").onchange = (e) => setPref("charts", e.target.checked);
   $("#export-btn").onclick = exportDialog;
-  $("#combine-btn") && ($("#combine-btn").onclick = () => combineDialog(S.rows.filter((n) => !isMR(n) && varByName(n)?.binary)));
 }
 
 let buildSeq = 0;
 async function rebuild() {
-  if (S.view !== "analyze") { render(); return; }
+  if (S.view !== "analyze") { render(); renderMenubar(); return; }
   renderVarList();
-  if (!S.rows.length) { S.results = []; renderAnalyze(); return; }
+  if (!S.rows.length) { S.results = []; renderAnalyze(); renderToolbarState(); return; }
   const seq = ++buildSeq;
   S.building = true;
   renderAnalyze();
@@ -786,7 +1291,17 @@ async function rebuild() {
       return t;
     });
   } catch (e) { if (seq === buildSeq) { fail(e); S.results = []; } }
-  if (seq === buildSeq) { S.building = false; renderAnalyze(); }
+  if (seq === buildSeq) { S.building = false; renderAnalyze(); renderToolbarState(); }
+}
+function renderToolbarState() {
+  document.querySelectorAll("#toolbar [data-needs=tables]").forEach((b) => b.disabled = !S.results.some((t) => t.kind !== "error" && flagsOf(t).table));
+  renderMenubar();
+}
+
+function flagsOf(t) {
+  const key = t.row_var;
+  if (!S.flags[key]) S.flags[key] = { table: true, reading: true, tests: true, chart: PREFS.chartsExport };
+  return S.flags[key];
 }
 
 function renderResults() {
@@ -795,9 +1310,9 @@ function renderResults() {
   if (S.building && !S.results.length) { area.innerHTML = `<div class="loading"><span class="spinner"></span>Making tables…</div>`; return; }
   if (!S.rows.length) { area.innerHTML = guideHTML(); wireGuide(); return; }
   const n = S.results.length;
-  const inc = S.results.filter((t) => !t.exclude && t.kind !== "error").length;
+  const inc = S.results.filter((t) => flagsOf(t).table && t.kind !== "error").length;
   area.innerHTML = `
-    <div class="results-head"><b>${plural(n, "table")}</b>${n > 1 ? `<span>· ${inc} selected for export</span>` : ""}
+    <div class="results-head"><b>${plural(n, "table")}</b><span>· ${inc} in the export</span>
       ${S.building ? '<span class="spinner" style="margin-left:6px"></span>' : ""}</div>
     <div class="results">${S.results.map(cardHTML).join("")}</div>`;
   wireCards(area);
@@ -805,11 +1320,11 @@ function renderResults() {
 
 function guideHTML() {
   const vars = S.ds.variables;
-  const cats = vars.filter((v) => v.kind === "categorical");
+  const cats = vars.filter((v) => v.kind === "categorical" && !v.binary);
   const nums = vars.filter((v) => v.kind === "numeric" && v.name !== S.ds.weight);
   const ex = [];
-  if (cats[0]) ex.push({ t: "See how answers are spread", d: `Click any question to get a frequency table with counts and percentages.`, rows: [cats[0].name], cols: [], label: `Try: ${cats[0].title}` });
-  if (cats.length > 1) ex.push({ t: "Compare groups", d: "Put one question in Rows and another in Columns to make a crosstab, with a test to see if they are related.", rows: [cats[cats.length > 2 ? 2 : 1].name], cols: [cats[cats.length > 2 ? 1 : 0].name], label: `Try: ${cats[cats.length > 2 ? 2 : 1].title} by ${cats[cats.length > 2 ? 1 : 0].title}` });
+  if (cats[0]) ex.push({ t: "See how answers are spread", d: "Click any variable to get a frequency table with a chart.", rows: [cats[0].name], cols: [], label: `Try: ${cats[0].title}` });
+  if (cats.length > 1) ex.push({ t: "Compare groups", d: "Put one variable in Rows and another in Columns for a crosstab, with a test to see if they are related.", rows: [cats[cats.length > 2 ? 2 : 1].name], cols: [cats[cats.length > 2 ? 1 : 0].name], label: `Try: ${cats[cats.length > 2 ? 2 : 1].title} by ${cats[cats.length > 2 ? 1 : 0].title}` });
   if (nums[0] && cats[0]) ex.push({ t: "Compare averages", d: "Put a number like age or income in Rows and a group in Columns to compare averages.", rows: [nums[nums.length > 2 ? 2 : 0].name], cols: [cats[0].name], label: `Try: ${nums[nums.length > 2 ? 2 : 0].title} by ${cats[0].title}` });
   GUIDE_EX = ex;
   return `<div class="guide">${ex.map((e, i) => `<div class="tip"><b>${esc(e.t)}</b><span>${esc(e.d)}</span><br><button class="link ex" data-ex="${i}">${esc(e.label)} ${ICON.arrow}</button></div>`).join("")}</div>`;
@@ -822,19 +1337,24 @@ function wireGuide() {
 }
 
 // ---------------------------------------------------------------- one result card
+const incBox = (i, what, on, title) => `<label class="include" title="${esc(title)}"><input type="checkbox" data-flag="${what}" data-card-i="${i}" ${on ? "checked" : ""}>Include in export</label>`;
+
 function cardHTML(t, i) {
+  const f = flagsOf(t);
   const tools = `<div class="tools">
-      ${S.results.length > 1 && t.kind !== "error" ? `<label class="include" title="Include this table when exporting"><input type="checkbox" data-include="${i}" ${t.exclude ? "" : "checked"}>Export</label>` : ""}
+      ${t.kind !== "error" ? `<label class="include" title="Put this table in the Excel file"><input type="checkbox" data-flag="table" data-card-i="${i}" ${f.table ? "checked" : ""}>Export</label>
+      <button class="icon-btn" data-copy="${i}" title="Copy this table (paste into Excel or Word)">${ICON.copy}</button>` : ""}
       <button class="icon-btn" data-drop="${i}" title="Remove this table">${ICON.x}</button></div>`;
   if (t.kind === "error") {
-    return `<article class="card" data-card="${i}"><div class="card-head"><div><h3>${esc(t.title)}</h3></div>${tools}</div>
+    return `<article class="card" data-card="${i}"><div class="card-head"><div><span class="num">${i + 1}</span><h3>${esc(t.title)}</h3></div>${tools}</div>
       <div class="card-error">${esc(t.message)}</div></article>`;
   }
-  return `<article class="card ${t.exclude ? "excluded" : ""}" data-card="${i}">
-    <div class="card-head"><div><h3>${esc(t.title)}</h3><div class="sub">${esc(t.subtitle)}</div></div>${tools}</div>
-    <div class="table-wrap">${tableHTML(t)}</div>
+  const chart = PREFS.charts && t.chart ? `<div class="chart-box"><h5>Chart <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(t.chart.measure || "")}</span>${incBox(i, "chart", f.chart, "Put this chart in the Excel file")}</h5>${chartHTML(t.chart)}</div>` : "";
+  return `<article class="card ${f.table ? "" : "excluded"}" data-card="${i}">
+    <div class="card-head"><div><span class="num">${i + 1}</span><h3>${esc(t.title)}</h3><span class="sub">${esc(t.subtitle)}</span></div>${tools}</div>
+    <div class="card-body"><div class="table-wrap">${tableHTML(t)}</div>${chart}</div>
     ${t.notes && t.notes.length ? `<div class="notes">${t.notes.map(esc).join(" ")}</div>` : ""}
-    ${t.interpretation && t.interpretation.length ? `<div class="reading"><h4>${ICON.spark} What this shows</h4><ul>${t.interpretation.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
+    ${t.interpretation && t.interpretation.length ? `<div class="reading"><div class="sec-title">What this shows ${incBox(i, "reading", f.reading, "Put this explanation in the Excel file")}</div><ul>${t.interpretation.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
     ${testsHTML(t, i)}
   </article>`;
 }
@@ -845,7 +1365,7 @@ function tableHTML(t) {
   const groups = t.groups;
   const gstart = groups.map((g, j) => j > 0 && g !== groups[j - 1]);
   const isFreq = (t.kind === "frequency" || t.kind === "mr") && !t.col_vars.length;
-  const heat = S.heat && counts && (t.kind === "crosstab" || t.kind === "mr") && t.col_vars.length && S.display !== "n";
+  const heat = PREFS.heat && counts && (t.kind === "crosstab" || t.kind === "mr") && t.col_vars.length && S.display !== "n";
   const header = t.header.filter((row) => row.some((c) => c.text));
   const needSub = counts && (per === 2 || !t.col_vars.length);
   let h = "<thead>";
@@ -859,7 +1379,6 @@ function tableHTML(t) {
       h += `<th colspan="${c.span * per}" class="${cls}">${esc(c.text)}</th>`;
       pos += c.span;
     });
-    if (isFreq) h += "<th></th>";
     h += "</tr>";
   });
   if (needSub) {
@@ -869,7 +1388,6 @@ function tableHTML(t) {
       if (per === 2) h += `<th class="sub${gs}">N</th><th class="sub">%</th>`;
       else h += `<th class="sub${gs}">${S.display === "n" ? "N" : "%"}</th>`;
     });
-    if (isFreq) h += "<th></th>";
     h += "</tr>";
   }
   h += "</thead><tbody>";
@@ -880,22 +1398,112 @@ function tableHTML(t) {
       const gs = gstart[j] ? " gstart" : "";
       if (counts) {
         const p = c[S.pct === "c" || isFreq ? "c" : S.pct];
-        const bg = heat && r.type === "cat" && groups[j] !== 0 && p ? ` style="background:rgba(15,118,110,${Math.min(0.32, (p / 100) * 0.42).toFixed(3)})"` : "";
+        const bg = heat && r.type === "cat" && groups[j] !== 0 && p ? ` style="background:rgba(var(--heat),${Math.min(0.34, (p / 100) * 0.44).toFixed(3)})"` : "";
         if (S.display !== "pct") h += `<td class="${gs}"${S.display === "n" ? bg : ""}>${fmtN(c.n)}</td>`;
         if (S.display !== "n") h += `<td class="p${S.display === "pct" ? gs : ""}"${bg}>${fmtP(p)}</td>`;
       } else {
         h += `<td class="${gs}">${fmtStat(c.value, r.stat || (statKeys ? statKeys[j] : ""))}</td>`;
       }
     });
-    if (isFreq) {
-      const p = (counts ? r.cells[0].c : r.cells[2] && r.cells[2].value) || 0;
-      h += r.type === "cat" ? `<td class="barcell"><div class="mini-bar"><div style="width:${p}%"></div></div></td>` : "<td></td>";
-    }
     h += "</tr>";
   }
   return `<table class="qt">${h}</tbody></table>`;
 }
 
+// ---------------------------------------------------------------- charts (SVG)
+const PALETTE = {
+  light: ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"],
+  dark: ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"],
+};
+const colors = () => PALETTE[document.documentElement.dataset.theme === "dark" ? "dark" : "light"];
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 1.2, 1.6, 2, 2.4, 3, 4, 6, 8, 10]) if (m * p >= v) return m * p;
+  return 10 * p;
+}
+const fmtV = (v, unit) => (v === null || v === undefined ? "–" : unit === "%" ? `${(Math.round(v * 10) / 10).toFixed(1)}%` : Math.abs(v) >= 1000 ? nf0.format(v) : nf2.format(v));
+const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+
+function chartHTML(spec) {
+  const C = colors();
+  const fs = 10.5, charW = fs * 0.56;
+  const W = 460;
+  const unit = spec.unit;
+  const series = spec.series, cats = spec.categories;
+  const legend = series.length > 1 ? `<div class="legend">${series.map((s, k) => `<span><i style="background:${C[k]}"></i>${esc(s.name)}</span>`).join("")}</div>` : "";
+  const note = spec.note ? `<div class="chart-note">${esc(spec.note)}</div>` : "";
+  const tipText = (cat, s, v) => `<b>${esc(cat)}</b>${series.length > 1 ? ` · ${esc(s)}` : ""}: ${fmtV(v, unit)}`;
+
+  if (spec.type === "hist") {
+    const H = 170, padL = 34, padB = 30, padT = 8;
+    const vals = series[0].values, max = niceMax(Math.max(...vals));
+    const bw = (W - padL - 6) / vals.length;
+    let g = "";
+    for (let t = 0; t <= 4; t++) {
+      const y = padT + (H - padT - padB) * (1 - t / 4);
+      g += `<line class="grid" x1="${padL}" x2="${W - 4}" y1="${y}" y2="${y}"/><text x="${padL - 4}" y="${y + 3.5}" text-anchor="end">${fmtV((max * t) / 4, unit).replace(".0%", "%")}</text>`;
+    }
+    vals.forEach((v, i) => {
+      const h = ((H - padT - padB) * v) / max;
+      g += `<rect class="mark" data-tip="${esc(tipText(cats[i], "", v))}" x="${padL + i * bw + 1}" y="${H - padB - h}" width="${Math.max(1, bw - 2)}" height="${h}" rx="1.5" fill="${C[0]}"/>`;
+    });
+    const edges = cats.map((c) => c.split("–")[0]).concat([cats[cats.length - 1].split("–")[1]]);
+    const step = Math.ceil(edges.length / 6);
+    edges.forEach((e, i) => { if (i % step === 0 || i === edges.length - 1) g += `<text x="${padL + i * bw}" y="${H - padB + 13}" text-anchor="middle">${esc(e)}</text>`; });
+    g += `<line class="axis" x1="${padL}" x2="${W - 4}" y1="${H - padB}" y2="${H - padB}"/>`;
+    return `<svg class="chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>${note}`;
+  }
+
+  if (spec.type === "stacked") {
+    const labW = Math.min(150, Math.max(...cats.map((c) => c.length)) * charW + 8);
+    const barH = 14, step = 22, padT = 4, H = padT + cats.length * step + 16;
+    const x0 = labW, x1 = W - 8, span = x1 - x0;
+    let g = "";
+    [0, 25, 50, 75, 100].forEach((t) => {
+      const x = x0 + (span * t) / 100;
+      g += `<line class="grid" x1="${x}" x2="${x}" y1="${padT}" y2="${H - 16}"/><text x="${x}" y="${H - 4}" text-anchor="middle">${t}%</text>`;
+    });
+    cats.forEach((c, i) => {
+      const y = padT + i * step + (step - barH) / 2;
+      g += `<text class="lab" x="${labW - 6}" y="${y + barH / 2 + 3.5}" text-anchor="end">${esc(clip(c, 26))}</text>`;
+      let x = x0;
+      series.forEach((s, k) => {
+        const v = s.values[i] || 0, w = (span * v) / 100;
+        if (w > 0) g += `<rect class="mark" data-tip="${esc(tipText(c, s.name, v))}" x="${x + (x > x0 ? 1 : 0)}" y="${y}" width="${Math.max(0.5, w - (x > x0 ? 2 : 1))}" height="${barH}" fill="${C[k]}"/>`;
+        x += w;
+      });
+    });
+    return `<svg class="chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>${legend}${note}`;
+  }
+
+  // horizontal bars: one series ("bar", "column") or several side by side ("grouped")
+  const k = series.length;
+  const labW = Math.min(170, Math.max(...cats.map((c) => c.length)) * charW + 8);
+  const barH = k > 1 ? 7 : 13, gap = k > 1 ? 1 : 0, groupH = k * barH + (k - 1) * gap, step = groupH + (k > 1 ? 9 : 8);
+  const padT = 4, H = padT + cats.length * step + 16;
+  const all = series.flatMap((s) => s.values).filter((v) => v !== null && v !== undefined);
+  const max = niceMax(Math.max(...all, 0));
+  const valW = 42, x0 = labW, x1 = W - valW, span = x1 - x0;
+  let g = "";
+  for (let t = 0; t <= 4; t++) {
+    const x = x0 + (span * t) / 4;
+    g += `<line class="grid" x1="${x}" x2="${x}" y1="${padT}" y2="${H - 16}"/><text x="${x}" y="${H - 4}" text-anchor="middle">${unit === "%" || max < 10 ? fmtV((max * t) / 4, unit).replace(".0%", "%") : nf0.format((max * t) / 4)}</text>`;
+  }
+  cats.forEach((c, i) => {
+    const y = padT + i * step + (step - groupH) / 2;
+    g += `<text class="lab" x="${labW - 6}" y="${y + groupH / 2 + 3.5}" text-anchor="end">${esc(clip(c, 28))}</text>`;
+    series.forEach((s, j) => {
+      const v = s.values[i], w = v ? (span * v) / max : 0, yy = y + j * (barH + gap);
+      g += `<rect class="mark" data-tip="${esc(tipText(c, s.name, v))}" x="${x0}" y="${yy}" width="${Math.max(0, w)}" height="${barH}" rx="2" fill="${C[j]}"/>`;
+      if (k === 1) g += `<text x="${x0 + w + 4}" y="${yy + barH / 2 + 3.5}">${fmtV(v, unit)}</text>`;
+    });
+  });
+  g += `<line class="axis" x1="${x0}" x2="${x0}" y1="${padT}" y2="${H - 16}"/>`;
+  return `<svg class="chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>${legend}${note}`;
+}
+
+// ---------------------------------------------------------------- tests
 const testKey = (s) => `${s.test}|${s.row}|${s.col || ""}`;
 
 function testsHTML(t, i) {
@@ -909,21 +1517,22 @@ function testsHTML(t, i) {
     </button>`).join("");
   const results = (t.test_results || []).map(resultHTML).join("");
   const anyPrimaryLeft = sugg.some((s) => s.primary && !done.has(testKey(s)));
-  return `<div class="tests"><h4>${results ? "Statistical tests" : anyPrimaryLeft ? "Suggested test" : "Optional test"}</h4>
-    ${results}${pills ? `<div class="test-pills" style="${results ? "margin-top:10px" : ""}">${pills}</div>` : ""}</div>`;
+  const f = flagsOf(t);
+  return `<div class="tests"><div class="sec-title">${results ? "Statistical tests" : anyPrimaryLeft ? "Suggested test" : "Optional test"}
+    ${results ? incBox(i, "tests", f.tests, "Put the test results in the Excel file") : ""}</div>
+    ${results}${pills ? `<div class="test-pills" style="${results ? "margin-top:6px" : ""}">${pills}</div>` : ""}</div>`;
 }
 
 function resultHTML(r) {
-  const sigText = verdictText(r);
   const stats = [];
-  if (r.statistic_label && r.statistic !== null) stats.push(`${esc(r.statistic_label)} <b>${r.statistic.toFixed(r.test === "correlation" ? 3 : 2)}</b>`);
-  if (r.df !== null && r.df !== undefined && r.df !== "") stats.push(`df <b>${esc(r.df)}</b>`);
-  stats.push(`p <b>${fmtPv(r.p)}</b>`);
-  if (r.effect !== null && r.effect !== undefined && r.effect_label !== r.statistic_label) stats.push(`${esc(r.effect_label)} <b>${Math.abs(r.effect).toFixed(2)}</b>${r.effect_words ? ` (${esc(r.effect_words)})` : ""}`);
-  if (r.spearman !== undefined && r.spearman !== null) stats.push(`Spearman ρ <b>${r.spearman.toFixed(3)}</b>`);
-  stats.push(`N <b>${fmtN(r.n)}</b>`);
+  if (r.statistic_label && r.statistic !== null) stats.push(`${esc(r.statistic_label)} = <b>${r.statistic.toFixed(r.test === "correlation" ? 3 : 2)}</b>`);
+  if (r.df !== null && r.df !== undefined && r.df !== "") stats.push(`df = <b>${esc(r.df)}</b>`);
+  stats.push(`p = <b>${fmtPv(r.p)}</b>`);
+  if (r.effect !== null && r.effect !== undefined && r.effect_label !== r.statistic_label) stats.push(`${esc(r.effect_label)} = <b>${Math.abs(r.effect).toFixed(2)}</b>${r.effect_words ? ` (${esc(r.effect_words)})` : ""}`);
+  if (r.spearman !== undefined && r.spearman !== null) stats.push(`Spearman ρ = <b>${r.spearman.toFixed(3)}</b>`);
+  stats.push(`N = <b>${fmtN(r.n)}</b>`);
   return `<div class="test-result">
-    <div class="verdict ${r.significant ? "sig" : "ns"}"><span class="dot"></span>${esc(sigText)}<span class="tname">${esc(r.name)}</span></div>
+    <div class="verdict ${r.significant ? "sig" : "ns"}"><span class="dot"></span>${esc(verdictText(r))}<span class="tname">${esc(r.name)}</span></div>
     <div class="test-body">
       <div class="test-stats">${stats.join("<span>·</span>")}</div>
       <ul>${r.interpretation.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
@@ -941,45 +1550,101 @@ function verdictText(r) {
   }
 }
 
+async function runTest(t, s) {
+  const res = (await api("/api/test", { test: s.test, row: s.row, col: s.col })).result;
+  res._key = testKey(s); res._spec = { test: s.test, row: s.row, col: s.col };
+  S.testCache[res._key] = res;
+  t.test_results = [...(t.test_results || []).filter((r) => r._key !== res._key), res];
+}
+
+async function runAllTests() {
+  status("Running suggested tests…");
+  let n = 0;
+  for (const t of S.results) {
+    for (const s of (t.tests || []).filter((x) => x.primary && !S.testCache[testKey(x)])) {
+      try { await runTest(t, s); n++; } catch (e) { /* shown per table when run by hand */ }
+    }
+  }
+  status(`Ran ${plural(n, "test")}`);
+  renderResults();
+}
+
 function wireCards(area) {
-  area.querySelectorAll("[data-include]").forEach((c) => c.onchange = () => {
-    S.results[+c.dataset.include].exclude = !c.checked; renderResults();
+  area.querySelectorAll("[data-flag]").forEach((c) => c.onchange = () => {
+    const t = S.results[+c.dataset.cardI];
+    flagsOf(t)[c.dataset.flag] = c.checked;
+    if (c.dataset.flag === "table") { renderResults(); renderToolbarState(); $("#export-btn").disabled = !S.results.some((x) => x.kind !== "error" && flagsOf(x).table); }
   });
+  area.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => copyTables([S.results[+b.dataset.copy]]));
   area.querySelectorAll("[data-drop]").forEach((b) => b.onclick = () => {
     const t = S.results[+b.dataset.drop];
     S.results.splice(+b.dataset.drop, 1);
     if (t && S.rows.includes(t.row_var) && !S.results.some((x) => x.row_var === t.row_var)) S.rows = S.rows.filter((n) => n !== t.row_var);
-    renderAnalyze(); renderVarList();
+    renderAnalyze(); renderVarList(); renderToolbarState();
   });
   area.querySelectorAll("[data-test]").forEach((b) => b.onclick = async () => {
     const t = S.results[+b.dataset.test];
     const s = t.tests.find((x) => testKey(x) === b.dataset.key);
     b.classList.add("busy");
-    try {
-      const res = (await api("/api/test", { test: s.test, row: s.row, col: s.col })).result;
-      res._key = testKey(s);
-      S.testCache[res._key] = res;
-      t.test_results = [...(t.test_results || []), res];
-    } catch (e) { fail(e); }
+    try { await runTest(t, s); } catch (e) { fail(e); }
     const card = area.querySelector(`[data-card="${b.dataset.test}"]`);
     if (card) { card.outerHTML = cardHTML(t, +b.dataset.test); wireCards(area); }
   });
 }
 
+// ---------------------------------------------------------------- copy as text (pastes into Excel or Word as a table)
+function tableText(t) {
+  const counts = t.value_type === "counts";
+  const isFreq = (t.kind === "frequency" || t.kind === "mr") && !t.col_vars.length;
+  const lines = [t.title + (t.subtitle ? ` (${t.subtitle})` : "")];
+  const per = counts && S.display === "both" ? 2 : 1;
+  t.header.filter((row) => row.some((c) => c.text)).forEach((row) => {
+    const cells = [""];
+    row.slice(1).forEach((c) => { cells.push(c.text); for (let k = 1; k < c.span * per; k++) cells.push(""); });
+    lines.push(cells.join("\t"));
+  });
+  if (counts && per === 2) lines.push([t.stub].concat(t.groups.flatMap(() => ["N", "%"])).join("\t"));
+  for (const r of t.rows) {
+    const cells = [r.label];
+    r.cells.forEach((c, j) => {
+      if (counts) {
+        const p = c[S.pct === "c" || isFreq ? "c" : S.pct];
+        if (S.display !== "pct") cells.push(fmtN(c.n));
+        if (S.display !== "n") cells.push(fmtP(p));
+      } else cells.push(fmtStat(c.value, r.stat || (t.stat_columns ? t.stat_columns[j] : "")));
+    });
+    lines.push(cells.join("\t"));
+  }
+  (t.notes || []).forEach((n) => lines.push(n));
+  return lines.join("\n");
+}
+async function copyTables(list) {
+  if (!list.length) return toast("There are no tables to copy.", "error");
+  const text = list.map(tableText).join("\n\n");
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) {
+    const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+    document.execCommand("copy"); ta.remove();
+  }
+  toast(`Copied ${plural(list.length, "table")}. Paste into Excel or Word.`);
+}
+
 // ---------------------------------------------------------------- export
 function exportDialog() {
-  const list = S.results.filter((t) => !t.exclude && t.kind !== "error");
+  const list = S.results.filter((t) => t.kind !== "error" && flagsOf(t).table);
   if (!list.length) return toast("There are no tables to export.", "error");
   let layout = "sheets";
   const shown = { both: "Counts and percentages", n: "Counts only", pct: "Percentages only" }[S.display];
-  modal(`
-    <h3>Export to Excel</h3>
-    <p>${plural(list.length, "table")} with their explanations and any tests you ran. Shows: ${esc(shown)}.</p>
+  const nRead = list.filter((t) => flagsOf(t).reading && (t.interpretation || []).length).length;
+  const nTests = list.filter((t) => flagsOf(t).tests && (t.test_results || []).length).length;
+  const nCharts = list.filter((t) => flagsOf(t).chart && t.chart).length;
+  modal(dlg("Export to Excel", `
+    <p>${plural(list.length, "table")} · shows ${esc(shown.toLowerCase())}, ${PREFS.decimals} decimal${PREFS.decimals === 1 ? "" : "s"}.<br>
+      With ${nRead} explanation${nRead === 1 ? "" : "s"}, ${nTests} test result${nTests === 1 ? "" : "s"} and ${plural(nCharts, "chart")}. Untick “Include in export” on a table to leave a part out.</p>
     <div class="choice-list">
       <label class="choice on"><input type="radio" name="layout" value="sheets" checked><span><b>One sheet per table</b><small>Plus a contents sheet with links to each table.</small></span></label>
       <label class="choice"><input type="radio" name="layout" value="single"><span><b>All tables on one sheet</b><small>Easy to scroll, print or copy into a report.</small></span></label>
-    </div>
-    <div class="actions"><button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="do-export">${ICON.excel}<span>Save Excel file</span></button></div>`,
+    </div>`, `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="do-export">${ICON.excel}<span>Save Excel file</span></button>`),
   (m) => {
     m.querySelectorAll("input[name=layout]").forEach((inp) => inp.onchange = () => {
       layout = inp.value; m.querySelectorAll(".choice").forEach((c) => c.classList.toggle("on", c.contains(inp)));
@@ -991,33 +1656,93 @@ function exportDialog() {
 async function doExport(list, layout) {
   const base = (S.ds.name || "data").replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|·]+/g, " ").trim();
   const filename = `${base} - tables.xlsx`;
-  const body = { tables: list, display: S.display, pct: S.pct, layout, filename };
+  const tables = list.map((t) => {
+    const f = flagsOf(t);
+    return { ...t, export_reading: f.reading, export_tests: f.tests, export_chart: !!(f.chart && t.chart) };
+  });
+  const body = { tables, display: S.display, pct: S.pct, layout, filename, decimals: PREFS.decimals };
   try {
     if (desktop()) {
-      const path = await window.pywebview.api.save_path(filename);
+      const path = await window.pywebview.api.save_path(filename, "xlsx");
       if (!path) return;
       await api("/api/export", { ...body, path });
+      status(`Exported ${plural(list.length, "table")} to ${path}`);
       toast(`Saved ${path.split(/[\\/]/).pop()}`, "", { label: "Show in folder", run: () => window.pywebview.api.open_folder(path) });
     } else {
       const r = await api("/api/export", body, { raw: true });
-      const blob = await r.blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob); a.download = filename; a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      download(await r.blob(), filename);
       toast(`Exported ${plural(list.length, "table")} to ${filename}`);
     }
   } catch (e) { fail(e); }
 }
 
+// ---------------------------------------------------------------- dialogs
+function prefsDialog() {
+  const p = { ...PREFS };
+  modal(dlg("Preferences", `
+    <div class="pref-grid">
+      <label>Theme</label><span class="segmented" id="pf-theme">${[["light", "Light"], ["dark", "Dark"], ["system", "Same as Windows"]].map(([k, t]) => `<button data-v="${k}" class="${p.theme === k ? "on" : ""}">${t}</button>`).join("")}</span>
+      <label>Text size</label><span style="display:flex;align-items:center;gap:8px"><input type="range" id="pf-fs" min="10" max="16" step="1" value="${p.fs}"><span id="pf-fs-v" class="mono">${p.fs}px</span></span>
+      <label>Percent decimals</label><span class="segmented" id="pf-dec">${[0, 1, 2].map((d) => `<button data-v="${d}" class="${p.decimals === d ? "on" : ""}">${d}</button>`).join("")}</span>
+      <label>Charts</label><label class="check"><input type="checkbox" id="pf-charts" ${p.charts ? "checked" : ""}>Show a recommended chart with each table</label>
+      <label></label><label class="check"><input type="checkbox" id="pf-cx" ${p.chartsExport ? "checked" : ""}>Add charts to the Excel export</label>
+      <label>Crosstabs</label><label class="check"><input type="checkbox" id="pf-heat" ${p.heat ? "checked" : ""}>Highlight cells by their percentage</label>
+    </div>
+    <p class="hint" style="margin-top:12px">Saved on this computer. Shortcuts: Ctrl+= and Ctrl+- change the text size.</p>`,
+  `<span class="left"><button class="link" id="pf-reset">Restore defaults</button></span><button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="pf-ok">OK</button>`),
+  (m) => {
+    const seg = (id, key, num) => $(id, m).onclick = (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      p[key] = num ? +b.dataset.v : b.dataset.v;
+      $(id, m).querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+      if (key === "theme") { PREFS.theme = p.theme; applyPrefs(); }
+    };
+    seg("#pf-theme", "theme"); seg("#pf-dec", "decimals", true);
+    $("#pf-fs", m).oninput = (e) => { p.fs = +e.target.value; $("#pf-fs-v", m).textContent = p.fs + "px"; PREFS.fs = p.fs; applyPrefs(); };
+    $("#pf-reset", m).onclick = () => { Object.assign(PREFS, PREF_DEFAULTS); savePrefs(); applyPrefs(); closeModal(); render(); renderMenubar(); };
+    $("#pf-ok", m).onclick = () => {
+      Object.assign(PREFS, p, { charts: $("#pf-charts", m).checked, chartsExport: $("#pf-cx", m).checked, heat: $("#pf-heat", m).checked });
+      savePrefs(); applyPrefs(); closeModal(); if (S.ds) render(); else renderWelcome(); renderMenubar();
+    };
+  }, () => { Object.assign(PREFS, JSON.parse(localStorage.getItem("qa-prefs") || "{}")); applyPrefs(); });
+}
+
+function guideDialog() {
+  modal(dlg("Quick guide", `
+    <ul class="update-notes">
+      <li><b>Open</b> a data file (Excel, CSV, Stata, SPSS…) or a saved project (.qap) with File › Open, Ctrl+O, or by dropping it on the window.</li>
+      <li><b>Data editor</b> shows the data like Stata's browser. Click a column or a variable for its properties.</li>
+      <li><b>Tables</b>: click a variable to put it in Rows. Use “Col” to split tables by it. Tick several variables (or Ctrl/Shift+click) and use the buttons under the list.</li>
+      <li><b>Nested columns</b> follow the order in the Columns box: the first is the outer one. Drag a chip onto another to reorder.</li>
+      <li><b>Select-all questions</b>: tick the yes/no variables (filter by the question's stem, then tick all shown) and choose “Combine as multiple response”. For one variable with codes like “1 3 5”, use “Split codes”.</li>
+      <li><b>Export</b>: each table, chart, explanation and test result has its own “Include in export” box.</li>
+      <li><b>Save project</b> (Ctrl+S) to stop and carry on later from the same place.</li>
+    </ul>`, `<button class="btn btn-primary" data-close>Got it</button>`), null, null, "wide");
+}
+
+function aboutDialog() {
+  modal(dlg("About QuantAnalyst", `
+    <div style="display:flex;gap:14px;align-items:flex-start">
+      <span class="about-logo">${ICON.logo}</span>
+      <div><p style="margin:0 0 6px;color:var(--ink)"><b>QuantAnalyst ${esc(S.info?.version || "")}</b><br>Easy analysis of survey and spreadsheet data. Works offline; your data stays on this computer.</p>
+        <p style="margin:0">Developed by Rana Redoan<br><button class="link" id="ab-mail">redoanhossain630@gmail.com</button> · <button class="link" id="ab-gh">GitHub</button><br>Free and open source (MIT licence).</p></div>
+    </div>`, `<button class="btn btn-primary" data-close>Close</button>`),
+  (m) => { $("#ab-mail", m).onclick = contact; $("#ab-gh", m).onclick = () => openUrl("https://github.com/RanaRedoan/QuantAnalyst"); });
+}
+
 // ---------------------------------------------------------------- modal
+const dlg = (title, body, actions) => `<div class="modal-title">${title}<button class="icon-btn" data-close title="Close">${ICON.x}</button></div>
+  <div class="modal-body">${body}</div>${actions ? `<div class="actions">${actions}</div>` : `<div class="actions"></div>`}`;
+
 let onModalClose = null;
-function modal(html, wire, onClose) {
+function modal(html, wire, onClose, size) {
   closeModal();
   onModalClose = onClose || null;
   const back = document.createElement("div");
   back.className = "modal-back";
-  back.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${html}</div>`;
-  back.onclick = (e) => { if (e.target === back || e.target.closest("[data-close]")) { closeModal(true); } };
+  back.innerHTML = `<div class="modal ${size || ""}" role="dialog" aria-modal="true">${html}</div>`;
+  back.onmousedown = (e) => { if (e.target === back) closeModal(true); };
+  back.onclick = (e) => { if (e.target.closest("[data-close]")) closeModal(true); };
   $("#modal-root").appendChild(back);
   wire && wire(back);
   back.querySelector(".btn-primary")?.focus();

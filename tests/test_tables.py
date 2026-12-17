@@ -121,12 +121,19 @@ def mr_data():
                                              "C12_2": "Avro", "C12_98": "Other"})
 
 
-def test_multiple_response_detected_and_counted():
+def test_no_automatic_multiple_response_sets():
+    # names like C12_1 are not enough to say variables belong to one question (Rana's Sb_q8_5_*)
+    assert mr_data().mr_sets == {}
+
+
+def test_multiple_response_counted_like_mrtab():
     ds = mr_data()
-    assert list(ds.mr_sets) == ["$C12"]
+    name = ds.add_mr_set(["C12_1", "C12_2", "C12_98"], stem="C12")
+    assert name == "$C12"
     s = ds.mr_sets["$C12"]
-    assert s["members"] == ["C12_1", "C12_2", "C12_98"] and s["title"].startswith("C12: Which")
+    assert s["title"].startswith("C12: Which")
     t = tables.build(ds, ["$C12"])[0]
+    assert t["chart"]["type"] == "bar"
     assert t["kind"] == "mr"
     ridmik, avro, other, total = t["rows"]
     freq, of_responses, of_cases = (c["value"] for c in ridmik["cells"])
@@ -138,6 +145,7 @@ def test_multiple_response_detected_and_counted():
 
 def test_multiple_response_by_columns_and_export(tmp_path):
     ds = mr_data()
+    ds.add_mr_set(["C12_1", "C12_2", "C12_98"], stem="C12")
     ds.set_kind("sex", "categorical")
     t = tables.build(ds, ["$C12"], ["sex"])[0]
     assert [c["n"] for c in t["rows"][0]["cells"]] == [3, 2, 1]
@@ -148,7 +156,6 @@ def test_multiple_response_by_columns_and_export(tmp_path):
 
 def test_manual_multiple_response_set():
     ds = mr_data()
-    ds.remove_mr_set("$C12")
     name = ds.add_mr_set(["C12_1", "C12_2"], title="Keyboards")
     assert ds.mr_sets[name]["title"] == "Keyboards"
     from quantanalyst.data import DataError
@@ -161,6 +168,8 @@ def test_answer_string_split_into_options():
                        "sex": [1, 2, 1, 2, 1, 2, 1, 2]})
     ds = Dataset(df, "t", variable_labels={"q5": "Which apps?"},
                  value_labels={"sex": {1: "Male", 2: "Female"}})
+    assert ds.mr_sets == {}
+    assert ds.add_split_set("q5") == "$q5"
     assert ds.mr_sets["$q5"]["kind"] == "split"
     t = tables.build(ds, ["$q5"])[0]
     assert [r["cells"][0]["value"] for r in t["rows"]] == [4, 3, 4, 11]
@@ -169,8 +178,14 @@ def test_answer_string_split_into_options():
     assert by["rows"][-1]["label"] == "Valid cases"
 
 
-def test_answer_string_linked_to_its_yes_no_set():
-    df = pd.DataFrame({"C3": ["1 2", "2", "1"], "C3_1": [1, 0, 1], "C3_2": [1, 1, 0]} | {
-        "C3": ["1 2", "2", "1", "2", "1 2"], "C3_1": [1, 0, 1, 0, 1], "C3_2": [1, 1, 0, 1, 1]})
-    ds = Dataset(df, "t", variable_labels={"C3_1": "Tea", "C3_2": "Coffee"})
-    assert list(ds.mr_sets) == ["$C3"] and ds.mr_sets["$C3"]["source"] == "C3"
+def test_same_labels_get_names():
+    df = pd.DataFrame({"S_1": [1, 0, 1], "S_2": [0, 1, 1]})
+    ds = Dataset(df, "t", variable_labels={"S_1": "Agriculture", "S_2": "Agriculture"})
+    labels, _ = ds.mr_matrix(ds.add_mr_set(["S_1", "S_2"]))
+    assert labels == ["S_1: Agriculture", "S_2: Agriculture"]
+
+
+def test_nested_subtitle_follows_column_order(sample):
+    t = tables.build(sample, ["education"], ["area", "sex"], nested=True)[0]
+    assert t["subtitle"] == "By Area of residence › Sex of respondent"
+    assert t["chart"]["type"] == "stacked" and t["chart"]["categories"][1] == "Urban · Male"

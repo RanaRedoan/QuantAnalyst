@@ -13,7 +13,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_file, send_from_directory
 
-from . import APP_NAME, __version__, export, stats, tables
+from . import APP_NAME, __version__, export, project, stats, tables
 from .data import EXTENSIONS, FORMATS, KIND_NAMES, DataError, Dataset, excel_sheets, load
 from .sample import sample_dataset
 
@@ -27,6 +27,7 @@ class State:
         self.ds: Dataset | None = None
         self.pending: dict[str, tuple[str, str]] = {}  # token -> (path, display name)
         self.upload_dir = Path(tempfile.mkdtemp(prefix="quantanalyst-"))
+        self.startup_project: str | None = None
 
 
 def create_app(state: State | None = None) -> Flask:
@@ -69,8 +70,63 @@ def create_app(state: State | None = None) -> Flask:
     @app.get("/api/state")
     def state_info():
         with st.lock:
+            startup, st.startup_project = st.startup_project, None  # opened by double-click
             return jsonify(version=__version__, formats=FORMATS, extensions=EXTENSIONS,
-                           kinds=KIND_NAMES, dataset=st.ds.info() if st.ds else None)
+                           kinds=KIND_NAMES, dataset=st.ds.info() if st.ds else None,
+                           startup_project=startup)
+
+    # ---- projects (.qap): the data file's path plus everything set up on it ---------------
+    @app.post("/api/project/save")
+    def project_save():
+        body = request.get_json(force=True) or {}
+        content = project.dumps(ds(), body.get("ui") or {})
+        path = body.get("path")
+        if path:
+            try:
+                Path(path).write_text(content, encoding="utf-8")
+            except PermissionError:
+                raise DataError("The project could not be saved there. Choose another folder.") from None
+            return jsonify(saved=path)
+        return send_file(io.BytesIO(content.encode("utf-8")), as_attachment=True,
+                         download_name=body.get("filename") or "QuantAnalyst project.qap",
+                         mimetype="application/json")
+
+    @app.post("/api/project/read")
+    def project_read():
+        """Read a project file. Opens its data too when the data file is where it was saved."""
+        f = request.files.get("file")
+        if f:
+            text = f.read().decode("utf-8", errors="replace")
+            where = ""
+        else:
+            where = (request.get_json(force=True) or {}).get("path") or ""
+            try:
+                text = Path(where).read_text(encoding="utf-8")
+            except OSError:
+                raise DataError("The project file could not be opened.") from None
+        proj = project.loads(text)
+        if proj["data"].get("sample"):
+            new = sample_dataset()
+            warnings = project.apply(new, proj)
+            with st.lock:
+                st.ds = new
+            return jsonify(project=proj, dataset=new.info(), warnings=warnings)
+        data = project.find_data(proj, where)
+        if not data:
+            return jsonify(project=proj, missing_data=proj["data"].get("name") or "the data file")
+        new = load(data, sheet=proj["data"].get("sheet"), display_name=Path(data).name)
+        warnings = project.apply(new, proj)
+        with st.lock:
+            st.ds = new
+        return jsonify(project=proj, dataset=new.info(), warnings=warnings)
+
+    @app.post("/api/project/apply")
+    def project_apply():
+        """Apply a project's settings to the data the user just opened by hand."""
+        proj = (request.get_json(force=True) or {}).get("project") or {}
+        d = ds()
+        warnings = project.apply(d, proj)
+        return jsonify(dataset=d.info(), warnings=warnings)
 
     # ---- opening data --------------------------------------------------------------------
     def _open(path: str, name: str, sheet: str | None = None):
@@ -160,7 +216,12 @@ def create_app(state: State | None = None) -> Flask:
     def add_mrset():
         d = ds()
         body = request.get_json(force=True) or {}
-        name = d.add_mr_set(body.get("members") or [], title=(body.get("title") or "").strip())
+        if body.get("source"):  # one variable holding answer codes such as "1 3 5"
+            name = d.add_split_set(body["source"])
+            if (body.get("title") or "").strip():
+                d.mr_sets[name]["title"] = body["title"].strip()
+        else:
+            name = d.add_mr_set(body.get("members") or [], title=(body.get("title") or "").strip())
         return jsonify(dataset=d.info(), name=name)
 
     @app.post("/api/mrset/<path:name>/delete")

@@ -16,7 +16,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from . import interpret, stats
+from . import charts, interpret, stats
 from .data import Dataset, DataError
 
 MAX_COLUMNS = 400  # nested columns multiply quickly; stop before a table becomes unreadable
@@ -44,6 +44,11 @@ def build(ds: Dataset, rows: list[str], cols: list[str] | None = None, nested: b
                 out.append(table(ds, r, [c for c in cols if c != r], nested, show_missing))
         except DataError as e:
             out.append(error_card(ds, r, str(e)))
+            continue
+        try:
+            out[-1]["chart"] = charts.recommend(out[-1], ds)
+        except Exception:  # noqa: BLE001 — a chart is a bonus; never lose the table over it
+            out[-1]["chart"] = None
     return out
 
 
@@ -311,11 +316,9 @@ def mr_table(ds: Dataset, name: str, cols: list[str], nested: bool) -> dict:
 def _subtitle(ds, row, cols, nested):
     if not cols:
         return "Frequency table"
-    joiner = " within " if nested else ", "
-    names = [ds.var(c).title for c in cols]
-    if nested:
-        names = list(reversed(names))
-    return "By " + joiner.join(names)
+    # same order as the Columns box, outermost first (the header shows them top to bottom)
+    joiner = " › " if nested else ", "
+    return "By " + joiner.join(ds.var(c).title for c in cols)
 
 
 # ---- numeric summaries -------------------------------------------------------------------

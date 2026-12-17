@@ -1,3 +1,17 @@
+## QuantAnalyst 0.4.0
+
+- **A desktop-style workspace**: a menu bar (File, Edit, View, Data, Statistics, Graphics, Window, Help) and toolbar, smaller and denser text, a Name | Label variable list, a properties pane, and a status bar. The open file's name is shown at the top instead of the logo.
+- **Dark theme and text size**: View › Theme, View › Larger / Smaller text (Ctrl+= and Ctrl+-), and Edit › Preferences for decimals, charts and highlighting.
+- **Recommended charts** with every table, and native Excel charts in the export.
+- **Include in export boxes** for each table's chart, "What this shows" and statistical tests: unticked parts are left out of the Excel file.
+- **Save your work as a project (.qap)** and open it later to carry on where you stopped. Double-click a .qap file to open it.
+- **Multiple response is now your choice**: variables are no longer grouped automatically. Tick several variables (or Ctrl/Shift+click, or filter by the stem and tick all shown) and choose "Combine as multiple response", or use Data › Define multiple response. A variable with codes such as "1 3 5" can be split with one click.
+- **Nested tables keep your order**: the first column variable is the outer one, in the table, its title and the chart. Drag a chip onto another to reorder.
+- **Copy tables** to paste into Excel or Word (Edit › Copy all tables, or the copy button on a table).
+- The developer's email is shown in the status bar.
+
+Download `QuantAnalyst-Setup-0.4.0.exe` below, or click *Update now* inside QuantAnalyst 0.3.0. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 0.3.0
 
 - **Multiple-response tables like Stata's mrtab**: Freq., % of responses and % of cases for each option, a Total row, and the number of valid and missing cases. Split by other questions, the columns show % of cases with a Valid cases row.
