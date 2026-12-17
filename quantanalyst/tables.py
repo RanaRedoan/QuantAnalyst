@@ -58,11 +58,27 @@ def build(ds: Dataset, rows: list[str], cols: list[str] | None = None, nested: b
         except DataError as e:
             out.append(error_card(ds, r, str(e)))
             continue
+        _total_last(out[-1])
         try:
             out[-1]["chart"] = charts.recommend(out[-1], ds)
         except Exception:  # noqa: BLE001 — a chart is a bonus; never lose the table over it
             out[-1]["chart"] = None
     return out
+
+
+def _total_last(t: dict) -> None:
+    """Show the Total column after the groups (Jashore, Narsingdi, …, Total), like a report table.
+    Tables are built with Total first; this moves it, in the header, the cells and the groups."""
+    groups = t.get("groups") or []
+    if len(groups) < 2 or groups[0] != 0 or 0 in groups[1:]:
+        return
+    t["groups"] = groups[1:] + groups[:1]
+    for r in t.get("rows", []):
+        if len(r.get("cells", [])) == len(groups):
+            r["cells"] = r["cells"][1:] + r["cells"][:1]
+    for level in t.get("header", []):
+        if len(level) > 2 and level[1].get("total"):
+            level[:] = [level[0]] + level[2:] + [level[1]]
 
 
 def error_card(ds: Dataset, row: str, message: str) -> dict:

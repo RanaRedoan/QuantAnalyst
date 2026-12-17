@@ -521,3 +521,4 @@ body.resizing .main { pointer-events: none; }
 .notes-box { max-height: min(220px, 34vh); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-2); padding: 6px 10px; font-size: var(--fs-s); }
 .notes-box .update-notes li { margin: 2px 0; }
 .no-labels .vrow .vn { font-family: inherit; font-size: var(--fs); }
+.chart-box h5 .chart-type { margin-left: auto; height: 20px; padding: 0 4px; font-size: var(--fs-xs); text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--ink-2); }

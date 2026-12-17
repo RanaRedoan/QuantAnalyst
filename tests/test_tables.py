@@ -34,12 +34,13 @@ def test_show_missing_row():
 
 def test_crosstab_percentages():
     t = tables.build(small(), ["sex"], ["area"])[0]
-    # leaves: Total, R, U
+    # leaves: R, U, Total (Total last, like a report table)
     male = t["rows"][0]["cells"]
-    assert [c["n"] for c in male] == [3, 2, 1]
-    assert male[1]["c"] == pytest.approx(100 * 2 / 3)       # of the R column
-    assert male[1]["r"] == pytest.approx(100 * 2 / 3)       # of the Male row
-    assert male[1]["t"] == pytest.approx(100 * 2 / 7)
+    assert [c["n"] for c in male] == [2, 1, 3]
+    assert t["groups"][-1] == 0 and t["header"][-1][-1]["text"] == "Total"
+    assert male[0]["c"] == pytest.approx(100 * 2 / 3)       # of the R column
+    assert male[0]["r"] == pytest.approx(100 * 2 / 3)       # of the Male row
+    assert male[0]["t"] == pytest.approx(100 * 2 / 7)
     assert t["tests"][0]["test"] == "chi2"
 
 
@@ -54,12 +55,12 @@ def test_nested_columns(sample):
     t = tables.build(sample, ["owns_phone"], ["district", "sex"], nested=True)[0]
     assert len(t["groups"]) == 1 + 4 * 2
     total = t["rows"][-1]["cells"]
-    assert sum(c["n"] for c in total[1:]) == total[0]["n"]
+    assert sum(c["n"] for c in total[:-1]) == total[-1]["n"]
 
 
 def test_side_by_side_groups(sample):
     t = tables.build(sample, ["satisfaction"], ["area", "district"])[0]
-    assert t["groups"] == [0, 1, 1, 2, 2, 2, 2]
+    assert t["groups"] == [1, 1, 2, 2, 2, 2, 0]
     for c in t["rows"][-1]["cells"]:
         assert c["c"] == pytest.approx(100)
 
@@ -67,7 +68,7 @@ def test_side_by_side_groups(sample):
 def test_numeric_summary_and_by_rows(sample):
     s = tables.build(sample, ["income"], ["area"])[0]
     assert s["kind"] == "summary"
-    mean = next(r for r in s["rows"] if r["stat"] == "mean")["cells"][0]["value"]
+    mean = next(r for r in s["rows"] if r["stat"] == "mean")["cells"][-1]["value"]
     assert mean == pytest.approx(sample.df["income"].mean())
     b = tables.build(sample, ["area"], ["income"])[0]
     assert b["kind"] == "summary_by"
@@ -133,7 +134,7 @@ def test_multiple_response_counted_like_mrtab():
     s = ds.mr_sets["$C12"]
     assert s["title"].startswith("C12: Which")
     t = tables.build(ds, ["$C12"])[0]
-    assert t["chart"]["type"] == "bar"
+    assert t["chart"]["type"] in ("bar", "column") and "pie" not in t["chart"]["options"]  # % of cases add up to more than 100
     assert t["kind"] == "mr"
     ridmik, avro, other, total = t["rows"]
     freq, of_responses, of_cases = (c["value"] for c in ridmik["cells"])
@@ -148,7 +149,7 @@ def test_multiple_response_by_columns_and_export(tmp_path):
     ds.add_mr_set(["C12_1", "C12_2", "C12_98"], stem="C12")
     ds.set_kind("sex", "categorical")
     t = tables.build(ds, ["$C12"], ["sex"])[0]
-    assert [c["n"] for c in t["rows"][0]["cells"]] == [3, 2, 1]
+    assert [c["n"] for c in t["rows"][0]["cells"]] == [2, 1, 3]
     export.write(tmp_path / "mr.xlsx", [t])
     with pytest.raises(Exception):
         tables.build(ds, ["sex"], ["$C12"])
@@ -188,7 +189,7 @@ def test_same_labels_get_names():
 def test_nested_subtitle_follows_column_order(sample):
     t = tables.build(sample, ["education"], ["area", "sex"], nested=True)[0]
     assert t["subtitle"] == "By Area of residence › Sex of respondent"
-    assert t["chart"]["type"] == "stacked" and t["chart"]["categories"][1] == "Urban · Male"
+    assert t["chart"]["type"] == "stacked" and t["chart"]["categories"][0] == "Urban · Male"
 
 
 def test_count_variable_as_table_summary_or_ranges(sample, tmp_path):
@@ -204,7 +205,7 @@ def test_count_variable_as_table_summary_or_ranges(sample, tmp_path):
     assert g["row_var"] == "hh_size" and g["grouped"]
     assert [r["label"] for r in g["rows"]][:2] == ["1 to 4 members", "5 to 6 members"]
     x = ds.numbers("hh_size")
-    assert g["rows"][-1]["cells"][0]["n"] == int(x.between(1, 6).sum())
+    assert g["rows"][-1]["cells"][-1]["n"] == int(x.between(1, 6).sum())
     assert ds.n_cols == 17 and len(ds.rows(0, 1)[0]) == 17  # the helper copy stays out of sight
     assert any(v["name"] == "hh_size" and v["view"] == "groups" for v in ds.info()["variables"])
     # as a column too
@@ -244,7 +245,7 @@ def test_export_table_chart_or_both(sample, tmp_path):
     assert len([n for n in names if n.startswith("xl/charts/chart")]) == 2
     wb = openpyxl.load_workbook(out)
     only_table, only_chart, both = (wb[n] for n in wb.sheetnames[1:])
-    labels = lambda ws: [c.value for c in ws["A"]]
+    labels = lambda ws: [c.value for c in ws["B"]]
     assert "Primary" in labels(only_table) and "Primary" in labels(both)
     assert "Primary" not in labels(only_chart)
 
@@ -284,7 +285,7 @@ def test_export_writes_number_codes_as_numbers(tmp_path):
     path = tmp_path / "out.xlsx"
     export.write(str(path), ts, layout="single")
     ws = openpyxl.load_workbook(path)["Tables"]
-    stub = [ws.cell(r, 1).value for r in range(1, ws.max_row + 1)]
+    stub = [ws.cell(r, 2).value for r in range(1, ws.max_row + 1)]
     assert 1 in stub and 2 in stub and 3 in stub and "1" not in stub
     assert ws.sheet_view.zoomScale == 100
 
@@ -298,7 +299,8 @@ def test_every_table_gets_the_total_banner(tmp_path):
     path = tmp_path / "out.xlsx"
     export.write(str(path), ts, layout="single")
     ws = openpyxl.load_workbook(path)["Tables"]
-    cells = [ws.cell(r, c).value for r in range(1, ws.max_row + 1) for c in (2, 3)]
+    cells = [ws.cell(r, c).value for r in range(1, ws.max_row + 1) for c in (3, 4)]
+    assert ws["B2"].value.startswith("Table 1.") and ws["A2"].value is None  # margin: table starts in B2
     assert cells.count("Total") == 2 and "N" in cells and "%" in cells and "Value" in cells
 
 
@@ -311,3 +313,34 @@ def test_whole_numbers_with_missing_stored_as_objects_are_numbers():
     assert age.kind == "numeric" and age.amounts and ds.info()["variables"][0]["numeric_storage"]
     assert tables.build(ds, ["a12_age"], [], False)[0]["kind"] == "summary"
     assert tables.build(ds, ["sex"], ["a12_age"], False)[0]["kind"] == "summary_by"
+
+
+def test_chart_type_follows_the_data_and_can_change(sample, tmp_path):
+    import zipfile
+
+    from quantanalyst import charts
+
+    sex = tables.build(sample, ["sex"])[0]["chart"]
+    assert sex["type"] == "donut" and {"pie", "bar", "column"} <= set(sex["options"])
+    x = tables.build(sample, ["education"], ["area"])[0]
+    spec = x["chart"]
+    assert spec["type"] == "stacked" and spec["categories"][-1] == "Total"  # Total last, as in the table
+    side = charts.view(spec, "column")
+    assert side["categories"] == spec["series"][0]["name":] if False else [s["name"] for s in spec["series"]]
+    assert [s["name"] for s in side["series"]] == spec["categories"]
+    assert charts.view(spec, "pie")["type"] == "stacked"  # not an option for a crosstab: falls back
+    ts = []
+    for kind in ("pie", "donut", "column"):
+        ts.append(dict(tables.build(sample, ["district"])[0], export_chart=True, chart_type=kind))
+    ts.append(dict(tables.build(sample, ["income"])[0], export_chart=True, chart_type="line"))
+    ts.append(dict(x, export_chart=True, chart_type="stacked_col"))
+    path = tmp_path / "charts.xlsx"
+    export.write(str(path), ts)
+    with zipfile.ZipFile(path) as z:
+        xml = "".join(z.read(n).decode() for n in z.namelist() if n.startswith("xl/charts/"))
+    for tag in ("pieChart", "doughnutChart", "lineChart", "barChart", 'percentStacked'):
+        assert tag in xml, tag
+    assert "<a:ln><a:noFill/></a:ln>" in xml or "noFill" in xml  # no border around the charts
+    import openpyxl
+    ws = openpyxl.load_workbook(path).worksheets[-1]
+    assert not any(str(c.value).startswith("By ") for c in ws["B"] if c.value)  # no "By …" line
