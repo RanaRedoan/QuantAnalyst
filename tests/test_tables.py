@@ -402,3 +402,85 @@ def test_excel_chart_is_about_as_tall_as_its_table_and_never_hides_the_reading(s
     assert 'sourceLinked="0"' in xml and "<dLbl>" in xml        # labels keep their own 0.0% format
     assert "showLeaderLines" not in xml.split("<dLbls>")[1].split("</dLbl>")[0]  # not valid on one label
     assert "<xdr:row>3</xdr:row>" in drawing or "<row>3</row>" in drawing  # level with the table header (row 4)
+
+
+def test_multiple_response_tests():
+    from scipy import stats as st
+
+    from quantanalyst import stats
+    from quantanalyst.stats import holm
+
+    assert [round(x, 3) for x in holm([0.01, 0.04, 0.03])] == [0.03, 0.06, 0.06]
+    rng = np.random.default_rng(3)
+    n = 300
+    grp = rng.integers(1, 3, n)
+    a = (rng.random(n) < np.where(grp == 1, 0.7, 0.3)).astype(int)   # differs by group
+    b = (rng.random(n) < 0.4).astype(int)                            # does not
+    c = np.where(a + b == 0, 1, (rng.random(n) < 0.2).astype(int))   # everyone chose something
+    ds = Dataset(pd.DataFrame({"q_1": a, "q_2": b, "q_3": c, "g": grp}), "t",
+                 value_labels={"g": {1: "North", 2: "South"}})
+    name = ds.add_mr_set(["q_1", "q_2", "q_3"])
+    alone = tables.build(ds, [name], [])[0]
+    assert [s["test"] for s in alone["tests"]] == ["cochran"]
+    by = tables.build(ds, [name], ["g"])[0]
+    assert [s["test"] for s in by["tests"]] == ["mr_chi2", "ttest"]
+
+    # Cochran's Q with two options is McNemar's test
+    two = ds.add_mr_set(["q_1", "q_2"])
+    q = stats.run(ds, "cochran", two, None)
+    valid = (a + b) > 0
+    b10, b01 = int(((a == 1) & (b == 0) & valid).sum()), int(((a == 0) & (b == 1) & valid).sum())
+    assert q["statistic"] == pytest.approx((b10 - b01) ** 2 / (b10 + b01))
+
+    res = stats.run(ds, "mr_chi2", name, "g")
+    first = res["options"][0]
+    table = [[((a == 1) & (grp == g)).sum() for g in (1, 2)], [((a == 0) & (grp == g)).sum() for g in (1, 2)]]
+    assert first["statistic"] == pytest.approx(st.chi2_contingency(table, correction=False)[0])
+    assert first["significant"] and not res["options"][1]["significant"]
+    assert first["p_adj"] == pytest.approx(min(1, first["p"] * 3)) or first["p_adj"] >= first["p"]
+    assert "differ clearly" in res["interpretation"][0] and "Holm" in res["interpretation"][-1]
+    count = stats.run(ds, "ttest", name, "g")
+    assert count["numeric_title"] == "Number of answers chosen" and count["n"] == int(((a + b + c) > 0).sum())
+
+
+def test_regression_linear_and_logistic(tmp_path):
+    import openpyxl
+
+    from quantanalyst import regression
+    from quantanalyst.data import DataError
+
+    rng = np.random.default_rng(7)
+    n = 2000
+    x = rng.normal(40, 10, n)
+    g = rng.integers(1, 4, n)
+    y = 2 + 0.5 * x + np.select([g == 2, g == 3], [3.0, -1.0], 0) + rng.normal(0, 2, n)
+    logit = -2 + 0.04 * x + np.where(g == 2, np.log(3), 0)
+    event = (rng.random(n) < 1 / (1 + np.exp(-logit))).astype(int)
+    ds = Dataset(pd.DataFrame({"y": y, "age": x, "grp": g, "owns": event}), "t",
+                 value_labels={"grp": {1: "A", 2: "B", 3: "C"}, "owns": {0: "No", 1: "Yes"}})
+    ds.set_kind("y", "numeric")
+    ds.set_kind("age", "numeric")
+    lin = regression.fit(ds, "y", ["age", "grp"])
+    coef = {r["label"]: r["cells"][0]["value"] for r in lin["rows"] if r["type"] != "group"}
+    assert coef["B"] == pytest.approx(3.0, abs=0.3) and coef["C"] == pytest.approx(-1.0, abs=0.3)
+    assert coef["Constant"] == pytest.approx(2.0, abs=0.6)
+    X = np.column_stack([np.ones(n), x, g == 2, g == 3]).astype(float)
+    beta = np.linalg.lstsq(X, y, rcond=None)[0]
+    assert coef[ds.var("age").title] == pytest.approx(beta[1], abs=1e-4)  # same as least squares
+    assert any(r["type"] == "group" and "compared with A" in r["label"] for r in lin["rows"])
+    assert lin["model"] == "linear" and lin["fit"]["r2"] > 0.8
+
+    info = regression.outcome_info(ds, "owns")
+    assert info["model"] == "logistic" and info["event"] == "Yes"
+    lg = regression.fit(ds, "owns", ["age", "grp"])
+    odds = {r["label"]: r["cells"][0]["value"] for r in lg["rows"] if r["type"] == "cat"}
+    assert odds["B"] == pytest.approx(3.0, rel=0.3) and lg["overall_p"] < 0.001
+    assert any("3.0 times the odds" in s or "times the odds" in s for s in lg["interpretation"])
+
+    with pytest.raises(DataError):
+        regression.fit(ds, "owns", [])
+    path = tmp_path / "m.xlsx"
+    export.write(str(path), [lin, lg])
+    ws = openpyxl.load_workbook(path).worksheets[2]
+    values = [c.value for row in ws.iter_rows() for c in row if c.value is not None]
+    assert "Logistic regression" in values and "Odds ratio" in values and "Constant" in values

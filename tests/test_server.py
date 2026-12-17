@@ -154,3 +154,16 @@ def test_text_codes_in_excel_open():
     r = c.post("/api/upload", data={"file": (buf, "survey.xlsx")}, content_type="multipart/form-data")
     assert r.status_code == 200, r.json
     _check_every_variable(c, r.json["dataset"])
+
+
+def test_regression_endpoints():
+    c = client()
+    c.post("/api/sample")
+    info = c.post("/api/regression/outcome", json={"name": "owns_phone"}).json
+    assert info["model"] == "logistic" and len(info["answers"]) == 2
+    res = c.post("/api/regression", json={"outcome": "income", "predictors": ["age", "sex", "district"]}).json["result"]
+    assert res["kind"] == "regression" and res["model"] == "linear" and res["interpretation"]
+    bad = c.post("/api/regression", json={"outcome": "income", "predictors": []})
+    assert bad.status_code == 400 and "explain" in bad.json["error"]
+    r = c.post("/api/export", json={"tables": [res]})
+    assert r.status_code == 200 and r.data[:2] == b"PK"

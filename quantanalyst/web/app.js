@@ -22,6 +22,7 @@ const S = {
   testCache: {},         // "test|row|col" -> result
   chartOpen: {},         // row variable -> chart opened with its Chart button
   chartType: {},         // row variable -> chart type the user picked (bar, donut, …)
+  models: [],            // regression results (Statistics › Regression), shown after the tables
   projectPath: "",       // where the open project was saved
   panes: { sidebar: true, drawer: true },
 };
@@ -42,6 +43,8 @@ const ICON = {
   date: '<svg class="i" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
   search: '<svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4-4"/></svg>',
   x: '<svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  edit: '<svg class="i" viewBox="0 0 24 24"><path d="M5 19h4L19.5 8.5a2.1 2.1 0 0 0-3-3L6 16z"/></svg>',
+  model: '<svg class="i" viewBox="0 0 24 24"><path d="M4 20h16M4 20V4"/><circle cx="8" cy="15" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="16" cy="10" r="1"/><path d="m6 17 13-10"/></svg>',
   play: '<svg class="i" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z"/></svg>',
   upload: '<svg class="i" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 14v3.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V14"/></svg>',
   excel: '<svg class="i" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9.5 12.5l5 5M14.5 12.5l-5 5"/></svg>',
@@ -98,6 +101,8 @@ function fmtStat(v, key) {
   if (key === "n") return fmtN(v);
   if (key === "r" || key === "rho") return v.toFixed(3);
   if (key === "pct") return v.toFixed(2) + "%";
+  if (key === "p") return fmtPv(v);
+  if (key === "b" || key === "or") return Math.abs(v) >= 1e4 ? nf0.format(v) : v.toFixed(3);
   return Math.abs(v) >= 1e6 ? nf0.format(v) : nf2.format(v);
 }
 const fmtPv = (p) => (p === null || p === undefined ? "–" : p < 0.001 ? "< 0.001" : p.toFixed(3));
@@ -188,6 +193,7 @@ function menus() {
       { label: "Split tables by ticked variables (columns)", cmd: "add-cols", off: !anyChecked },
       "-",
       { label: "Run suggested tests for all tables", cmd: "run-tests", off: !tables },
+      { label: "Regression…", cmd: "regression", off: !has },
       "-",
       { label: "Show missing answers", cmd: "missing", check: S.showMissing, off: !has },
       { label: "Nest column variables", cmd: "nested", check: S.nested, off: S.cols.length < 2 },
@@ -250,7 +256,7 @@ function run(cmd) {
     open: () => openFile("any"), "open-project": () => openFile("project"), sample: loadSample,
     save: () => saveProject(false), "save-as": () => saveProject(true), export: exportDialog, close: closeData,
     copy: () => copyTables(S.results.filter((t) => t.kind !== "error" && flagsOf(t).table)),
-    "clear-tables": () => { S.rows = []; S.cols = []; S.results = []; rebuild(); },
+    "clear-tables": () => { S.rows = []; S.cols = []; S.models = []; S.results = []; rebuild(); },
     "clear-checked": () => { S.checked.clear(); renderSidebar(); },
     prefs: prefsDialog,
     "view-data": () => setView("data"), "view-analyze": () => { setView("analyze"); if (S.rows.length) rebuild(); },
@@ -261,7 +267,7 @@ function run(cmd) {
     weight: () => { $("#weight-sel")?.focus(); $("#weight-sel")?.showPicker?.(); },
     details: () => { const n = S.selected || [...S.checked][0]; if (n) { S.panes.drawer = true; setView("data"); selectVar(n, true); } },
     "add-rows": () => addChecked("rows"), "add-cols": () => addChecked("cols"),
-    "run-tests": runAllTests,
+    "run-tests": runAllTests, regression: () => regressionDialog(),
     missing: () => { S.showMissing = !S.showMissing; rebuild(); },
     nested: () => { S.nested = !S.nested; rebuild(); },
     charts: () => setPref("charts", !PREFS.charts), "charts-export": () => setPref("chartsExport", !PREFS.chartsExport),
@@ -518,10 +524,14 @@ async function restoreUi(proj, warnings) {
       S.testCache[res._key] = res;
     } catch (e) { /* a test that no longer fits the data is simply left out */ }
   }
+  S.models = [];
+  for (const spec of ui.models || []) {
+    try { S.models.push((await api("/api/regression", spec)).result); } catch (e) { /* no longer fits the data */ }
+  }
   toast(`Opened project: ${S.ds.name}${S.rows.length ? `, ${plural(S.rows.length, "table")}` : ""}.`);
   (warnings || []).forEach((w) => toast(w, "error"));
   render(); renderMenubar();
-  if (S.view === "analyze" && S.rows.length) rebuild();
+  if (S.view === "analyze" && (S.rows.length || S.models.length)) rebuild();
 }
 
 function uiState() {
@@ -529,6 +539,7 @@ function uiState() {
     view: S.view, rows: S.rows, cols: S.cols, nested: S.nested, showMissing: S.showMissing,
     display: S.display, pct: S.pct, labels: S.labels, flags: S.flags, charts: S.chartOpen, chartType: S.chartType,
     tests: Object.values(S.testCache).map((r) => r._spec).filter(Boolean),
+    models: S.models.map((m) => m.spec),
   };
 }
 
@@ -1371,7 +1382,7 @@ let buildSeq = 0;
 async function rebuild() {
   if (S.view !== "analyze") { render(); renderMenubar(); return; }
   renderVarList();
-  if (!S.rows.length) { S.results = []; renderAnalyze(); renderToolbarState(); return; }
+  if (!S.rows.length) { S.results = [...S.models]; renderAnalyze(); renderToolbarState(); return; }
   const seq = ++buildSeq;
   S.building = true;
   renderAnalyze();
@@ -1381,7 +1392,7 @@ async function rebuild() {
     S.results = res.tables.map((t) => {
       t.test_results = (t.tests || []).map((s) => S.testCache[testKey(s)]).filter(Boolean);
       return t;
-    });
+    }).concat(S.models);
   } catch (e) { if (seq === buildSeq) { fail(e); S.results = []; } }
   if (seq === buildSeq) { S.building = false; renderAnalyze(); renderToolbarState(); }
 }
@@ -1403,7 +1414,7 @@ function renderResults() {
   const area = $("#results-area");
   if (!area) return;
   if (S.building && !S.results.length) { area.innerHTML = `<div class="loading"><span class="spinner"></span>Making tables…</div>`; return; }
-  if (!S.rows.length) { area.innerHTML = guideHTML(); wireGuide(); return; }
+  if (!S.rows.length && !S.models.length) { area.innerHTML = guideHTML(); wireGuide(); return; }
   const n = S.results.length;
   const inc = S.results.filter((t) => flagsOf(t).table && t.kind !== "error").length;
   area.innerHTML = `
@@ -1447,6 +1458,7 @@ function cardHTML(t, i) {
       ${t.kind !== "error" ? `${exportSel}
       <button class="icon-btn" data-copy="${i}" title="Copy this table (paste into Excel or Word)">${ICON.copy}</button>` : ""}
       <button class="icon-btn" data-drop="${i}" title="Remove this table">${ICON.x}</button></div>`;
+  if (t.kind === "regression") return modelCardHTML(t, i, f);
   if (t.kind === "error") {
     return `<article class="card" data-card="${i}"><div class="card-head"><div><span class="num">${i + 1}</span><h3>${esc(t.title)}</h3></div>${tools}</div>
       <div class="card-error">${esc(t.message)}</div></article>`;
@@ -1479,6 +1491,24 @@ function cardHTML(t, i) {
     ${t.notes && t.notes.length ? `<div class="notes">${t.notes.map(esc).join(" ")}</div>` : ""}
     ${t.interpretation && t.interpretation.length ? `<div class="reading"><div class="sec-title">What this shows ${incBox(i, "reading", f.reading, "Put this explanation in the Excel file")}</div><ul>${t.interpretation.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
     ${testsHTML(t, i)}
+  </article>`;
+}
+
+// a regression result: its table of terms, how well the model fits, the reading and any cautions
+function modelCardHTML(t, i, f) {
+  const tools = `<div class="tools">
+      <button class="tb" data-edit-model="${i}" title="Change the outcome or the explaining variables">${ICON.edit || ""}<span>Edit model</span></button>
+      <select class="select export-sel" data-export="${i}" title="What goes into the Excel file">
+        <option value="table" ${f.table ? "selected" : ""}>Export: table</option>
+        <option value="none" ${!f.table ? "selected" : ""}>Don't export</option></select>
+      <button class="icon-btn" data-copy="${i}" title="Copy this table (paste into Excel or Word)">${ICON.copy}</button>
+      <button class="icon-btn" data-drop="${i}" title="Remove this model">${ICON.x}</button></div>`;
+  return `<article class="card model-card ${f.table ? "" : "excluded"}" data-card="${i}">
+    <div class="card-head"><div><span class="num">${i + 1}</span><h3>${esc(t.title)}</h3><span class="sub">${esc(t.subtitle)}</span></div>${tools}</div>
+    <div class="card-body"><div class="table-wrap">${tableHTML(t)}</div></div>
+    <div class="notes">${t.notes.map((n) => `<div>${esc(n)}</div>`).join("")}</div>
+    ${(t.warnings || []).length ? `<div class="model-warn">${t.warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join("")}</div>` : ""}
+    <div class="reading"><div class="sec-title">What this shows ${incBox(i, "reading", f.reading, "Put this explanation in the Excel file")}</div><ul>${t.interpretation.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>
   </article>`;
 }
 
@@ -1515,8 +1545,12 @@ function tableHTML(t) {
   }
   h += "</thead><tbody>";
   const statKeys = t.stat_columns;
+  const optTest = (t.test_results || []).find((x) => x.test === "mr_chi2");
+  const differs = new Set(optTest ? optTest.options.filter((o) => o.significant).map((o) => o.label) : []);
   for (const r of t.rows) {
-    h += `<tr class="${r.type}"><td class="lbl" title="${esc(r.label)}">${esc(r.label)}</td>`;
+    if (r.type === "group") { h += `<tr class="group"><td class="lbl" colspan="${1 + r.cells.length * per}">${esc(r.label)}</td></tr>`; continue; }
+    const mark = differs.has(r.label) ? `<sup class="sig-mark" title="Differs between the groups of ${esc(optTest.col_title)} (adjusted p below ${optTest.alpha})">*</sup>` : "";
+    h += `<tr class="${r.type}"><td class="lbl${r.indent ? " indent" : ""}" title="${esc(r.label)}">${esc(r.label)}${mark}</td>`;
     r.cells.forEach((c, j) => {
       const gs = gstart[j] ? " gstart" : "";
       if (counts) {
@@ -1525,7 +1559,8 @@ function tableHTML(t) {
         if (S.display !== "pct") h += `<td class="${gs}"${S.display === "n" ? bg : ""}>${fmtN(c.n)}</td>`;
         if (S.display !== "n") h += `<td class="p${S.display === "pct" ? gs : ""}"${bg}>${fmtP(p)}</td>`;
       } else {
-        h += `<td class="${gs}">${fmtStat(c.value, r.stat || (statKeys ? statKeys[j] : ""))}</td>`;
+        const sig = r.sig && j === r.cells.length - 1 ? " sig" : "";
+        h += `<td class="${gs}${sig}">${fmtStat(c.value, r.stat || (statKeys ? statKeys[j] : ""))}</td>`;
       }
     });
     h += "</tr>";
@@ -1781,7 +1816,8 @@ function resultHTML(r) {
   const stats = [];
   if (r.statistic_label && r.statistic !== null) stats.push(`${esc(r.statistic_label)} = <b>${r.statistic.toFixed(r.test === "correlation" ? 3 : 2)}</b>`);
   if (r.df !== null && r.df !== undefined && r.df !== "") stats.push(`df = <b>${esc(r.df)}</b>`);
-  stats.push(`p = <b>${fmtPv(r.p)}</b>`);
+  if (r.test === "mr_chi2") stats.push(`options tested = <b>${r.n_tested}</b>`, `differ = <b>${r.n_sig}</b>`, `smallest adjusted p = <b>${fmtPv(r.p)}</b>`);
+  else stats.push(`p = <b>${fmtPv(r.p)}</b>`);
   if (r.effect !== null && r.effect !== undefined && r.effect_label !== r.statistic_label) stats.push(`${esc(r.effect_label)} = <b>${Math.abs(r.effect).toFixed(2)}</b>${r.effect_words ? ` (${esc(r.effect_words)})` : ""}`);
   if (r.spearman !== undefined && r.spearman !== null) stats.push(`Spearman ρ = <b>${r.spearman.toFixed(3)}</b>`);
   stats.push(`N = <b>${fmtN(r.n)}</b>`);
@@ -1790,8 +1826,21 @@ function resultHTML(r) {
     <div class="test-body">
       <div class="test-stats">${stats.join("<span>·</span>")}</div>
       <ul>${r.interpretation.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+      ${r.options ? optionTestsHTML(r) : ""}
       ${(r.warnings || []).map((w) => `<div class="warn">${esc(w)}</div>`).join("")}
     </div></div>`;
+}
+
+// one row per option of a multiple response question: its share in each group and the adjusted p
+function optionTestsHTML(r) {
+  const head = `<tr><th class="stub">Option</th>${r.groups.map((g) => `<th>${esc(g)}</th>`).join("")}<th>χ²</th><th>Adjusted p</th></tr>`;
+  const rows = r.options.map((o) => `<tr class="${o.significant ? "sig" : ""}">
+      <td class="lbl" title="${esc(o.label)}">${esc(o.label)}${o.significant ? '<sup class="sig-mark">*</sup>' : ""}</td>
+      ${o.pct.map((v) => `<td>${fmtP(v)}</td>`).join("")}
+      <td>${o.statistic === null ? (o.method === "fisher" ? "Fisher" : "–") : o.statistic.toFixed(2)}</td>
+      <td>${o.p_adj === null ? `<span class="muted">${esc(o.note || "–")}</span>` : fmtPv(o.p_adj)}</td></tr>`).join("");
+  return `<table class="qt option-tests"><thead>${head}</thead><tbody>${rows}</tbody></table>
+    <div class="muted small">* differs between the groups (adjusted p below ${r.alpha}). Fisher's exact test is used where few people chose an option.</div>`;
 }
 
 function verdictText(r) {
@@ -1799,6 +1848,8 @@ function verdictText(r) {
   switch (r.test) {
     case "chi2": case "fisher": return sig ? "Related: a real association" : "No clear relationship";
     case "gof": return sig ? "Answers are not equally common" : "Answers are about equally common";
+    case "cochran": return sig ? "Options are not equally popular" : "Options are about equally popular";
+    case "mr_chi2": return sig ? `${r.n_sig} of ${r.n_tested} options differ between groups` : "No option differs clearly between groups";
     case "correlation": return sig ? "A real relationship" : "No clear relationship";
     default: return sig ? "A real difference between groups" : "No clear difference between groups";
   }
@@ -1856,9 +1907,14 @@ function wireCards(area) {
     if (card) { card.outerHTML = cardHTML(t, i); wireCards(area); }
   });
   area.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => copyTables([S.results[+b.dataset.copy]]));
+  area.querySelectorAll("[data-edit-model]").forEach((b) => b.onclick = () => {
+    const t = S.results[+b.dataset.editModel];
+    regressionDialog(t.spec, S.models.indexOf(t));
+  });
   area.querySelectorAll("[data-drop]").forEach((b) => b.onclick = () => {
     const t = S.results[+b.dataset.drop];
     S.results.splice(+b.dataset.drop, 1);
+    if (t && t.kind === "regression") { S.models = S.models.filter((m) => m !== t); renderAnalyze(); renderToolbarState(); return; }
     if (t && S.rows.includes(t.row_var) && !S.results.some((x) => x.row_var === t.row_var)) S.rows = S.rows.filter((n) => n !== t.row_var);
     renderAnalyze(); renderVarList(); renderToolbarState();
   });
@@ -2093,6 +2149,102 @@ function aboutDialog() {
         <p style="margin:0">Developed by Rana Redoan<br><button class="link" id="ab-mail">redoanhossain630@gmail.com</button> · <button class="link" id="ab-gh">GitHub</button><br>Free and open source (MIT licence).</p></div>
     </div>`, `<button class="btn btn-primary" data-close>Close</button>`),
   (m) => { $("#ab-mail", m).onclick = contact; $("#ab-gh", m).onclick = () => openUrl("https://github.com/RanaRedoan/QuantAnalyst"); });
+}
+
+// ---------------------------------------------------------------- regression (Statistics › Regression…)
+// Pick the outcome and what may explain it; the outcome decides the model, so nobody has to know which one.
+function regressionDialog(spec = null, replace = -1) {
+  // IDs and time stamps (a different number on every row) explain nothing, so they are left out
+  const idLike = (v) => v.kind === "numeric" && v.n_unique > 50 && v.n_unique >= 0.98 * (S.ds.n_rows - v.n_missing);
+  const usable = (v) => v.name !== S.ds.weight && !idLike(v) && (v.kind === "numeric" || (v.kind === "categorical" && v.n_unique <= 30));
+  const outcomes = [
+    ...(S.ds.mr_sets || []).map((m) => ({ name: m.name, title: `Number of answers: ${m.title}`, tag: "MR" })),
+    ...S.ds.variables.filter(usable).map((v) => ({ name: v.name, title: v.label || v.name, tag: v.kind === "numeric" ? "#" : "" })),
+  ];
+  const preds = S.ds.variables.filter(usable);
+  const first = spec?.outcome || [...S.rows].find((n) => outcomes.some((o) => o.name === n)) || "";
+  const st = { outcome: first, info: null, event: spec?.event || null, picked: new Set(spec?.predictors || S.models.at(-1)?.spec.predictors || S.cols.filter((c) => preds.some((v) => v.name === c))),
+    fo: "", fp: "" };
+  st.first = new Set(st.picked); // the variables already chosen are listed first
+  const match = (q, a, b) => !q || a.toLowerCase().includes(q) || (b || "").toLowerCase().includes(q);
+  const outList = () => outcomes.filter((o) => match(st.fo.trim().toLowerCase(), o.name, o.title)).map((o) => `
+    <label class="pick ${o.name === st.outcome ? "on" : ""}"><input type="radio" name="rg-out" value="${esc(o.name)}" ${o.name === st.outcome ? "checked" : ""}>
+      <span class="vn">${esc(o.name)}</span><span class="vl">${o.tag ? `<i class="tag">${o.tag}</i>` : ""}${esc(o.title)}</span></label>`).join("") || `<div class="empty-list">No variable matches.</div>`;
+  const predList = () => [...preds.filter((v) => st.first.has(v.name)), ...preds.filter((v) => !st.first.has(v.name))].filter((v) => v.name !== st.outcome && match(st.fp.trim().toLowerCase(), v.name, v.label)).map((v) => `
+    <label class="pick ${st.picked.has(v.name) ? "on" : ""}"><input type="checkbox" data-rg-pick="${esc(v.name)}" ${st.picked.has(v.name) ? "checked" : ""}>
+      <span class="vn">${esc(v.name)}</span><span class="vl">${v.kind === "numeric" ? '<i class="tag">#</i>' : ""}${esc(v.label || v.name)}</span></label>`).join("") || `<div class="empty-list">No variable matches.</div>`;
+  const modelLine = () => {
+    const i = st.info;
+    if (!st.outcome) return `<span class="muted">Choose the outcome on the left.</span>`;
+    if (!i) return `<span class="muted">Checking the outcome…</span>`;
+    if (i.error) return `<span class="err">${esc(i.error)}</span>`;
+    if (i.model === "linear") return `<b>Linear regression</b> <span class="muted">· the outcome is a number${S.ds.mr_sets?.some((m) => m.name === st.outcome) ? " (how many answers each person chose)" : ""}</span>`;
+    return `<b>Logistic regression</b> <span class="muted">· explains the chance that the answer is</span>
+      <select class="select" id="rg-event">${i.answers.map((a) => `<option ${a === (st.event || i.event) ? "selected" : ""}>${esc(a)}</option>`).join("")}</select>`;
+  };
+  const draw = (m) => {
+    m.querySelector(".modal-body").innerHTML = `
+      <p class="muted" style="margin-top:0">Find out what goes with an outcome, each part with the others held the same. Pick the outcome, then the variables that may explain it.</p>
+      <div class="rg-model" id="rg-model">${modelLine()}</div>
+      <div class="rg-cols">
+        <div><div class="rg-head"><b>Outcome</b><span class="muted">what you want to explain</span></div>
+          <div class="search">${ICON.search}<input id="rg-fo" placeholder="Filter" value="${esc(st.fo)}" spellcheck="false"></div>
+          <div class="pick-list rg-list" id="rg-out">${outList()}</div></div>
+        <div><div class="rg-head"><b>Explained by</b><span class="muted" id="rg-count">${st.picked.size} chosen</span></div>
+          <div class="search">${ICON.search}<input id="rg-fp" placeholder="Filter" value="${esc(st.fp)}" spellcheck="false"></div>
+          <div class="pick-list rg-list" id="rg-pred">${predList()}</div></div>
+      </div>
+      <p class="muted small" style="margin:6px 0 0"><i class="tag">#</i> number. Categories are compared with their first answer. Weights are not used.</p>`;
+    wire(m);
+  };
+  const refreshModel = (m) => { $("#rg-model", m).innerHTML = modelLine(); const ev = $("#rg-event", m); if (ev) ev.onchange = () => { st.event = ev.value; }; };
+  const loadInfo = async (m) => {
+    st.info = null; refreshModel(m);
+    if (!st.outcome) return;
+    try { st.info = await api("/api/regression/outcome", { name: st.outcome }); }
+    catch (e) { st.info = { error: e.message || String(e) }; }
+    if (st.info.answers && !st.info.answers.includes(st.event)) st.event = st.info.event;
+    refreshModel(m);
+  };
+  const wire = (m) => {
+    $("#rg-fo", m).oninput = (e) => { st.fo = e.target.value; $("#rg-out", m).innerHTML = outList(); wireLists(m); };
+    $("#rg-fp", m).oninput = (e) => { st.fp = e.target.value; $("#rg-pred", m).innerHTML = predList(); wireLists(m); };
+    wireLists(m); refreshModel(m);
+  };
+  const wireLists = (m) => {
+    m.querySelectorAll("input[name=rg-out]").forEach((r) => r.onchange = () => {
+      st.outcome = r.value; st.event = null; st.picked.delete(r.value);
+      $("#rg-out", m).innerHTML = outList(); $("#rg-pred", m).innerHTML = predList(); wireLists(m);
+      $("#rg-count", m).textContent = `${st.picked.size} chosen`; loadInfo(m);
+    });
+    m.querySelectorAll("[data-rg-pick]").forEach((c) => c.onchange = () => {
+      c.checked ? st.picked.add(c.dataset.rgPick) : st.picked.delete(c.dataset.rgPick);
+      c.closest(".pick").classList.toggle("on", c.checked);
+      $("#rg-count", m).textContent = `${st.picked.size} chosen`;
+    });
+  };
+  modal(dlg("Regression", "", `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="rg-run">Run regression</button>`),
+    (m) => {
+      draw(m); loadInfo(m);
+      $("#rg-out .pick.on", m)?.scrollIntoView({ block: "center" });
+      $("#rg-run", m).onclick = async () => {
+        if (!st.outcome) return toast("Choose the outcome first.", "error");
+        if (!st.picked.size) return toast("Tick at least one variable that may explain the outcome.", "error");
+        const order = S.ds.variables.map((v) => v.name).filter((n) => st.picked.has(n));
+        const body = { outcome: st.outcome, predictors: order, event: st.info?.model === "logistic" ? (st.event || st.info.event) : null,
+          references: spec?.references || {} };
+        $("#rg-run", m).disabled = true;
+        try {
+          const res = (await api("/api/regression", body)).result;
+          if (replace >= 0) S.models[replace] = res; else S.models.push(res);
+          closeModal();
+          S.view = "analyze"; render(); renderMenubar(); await rebuild();
+          const cards = document.querySelectorAll(".card.model-card");
+          const card = [...cards].find((c) => S.results[+c.dataset.card] === res);
+          card?.scrollIntoView({ block: "start", behavior: "smooth" });
+        } catch (e) { fail(e); $("#rg-run", m).disabled = false; }
+      };
+    }, null, "xwide");
 }
 
 // ---------------------------------------------------------------- modal

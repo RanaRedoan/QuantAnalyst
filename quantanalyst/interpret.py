@@ -273,6 +273,31 @@ def test(res: dict) -> list[str]:
         else:
             out.append(f"There is no clear evidence that {row} is related to {col}; the differences "
                        "in the table could be due to chance.")
+    elif t == "cochran":
+        if sig:
+            out.append(f"The options are not chosen equally often: {q(res['top'])} is chosen most and "
+                       f"{q(res['bottom'])} least.")
+        else:
+            out.append("The options are chosen about equally often.")
+    elif t == "mr_chi2":
+        m, k = res["n_sig"], res["n_tested"]
+        if sig:
+            diff = sorted((o for o in res["options"] if o["significant"]), key=lambda o: o["p_adj"])
+            out[0] = (f"{m} of {k} options differ clearly between the groups of {col} "
+                      f"(smallest adjusted {pval(res['p'])}).")
+            for o in diff[:3]:
+                hi = o["pct"][res["groups"].index(o["high"])]
+                lo = o["pct"][res["groups"].index(o["low"])]
+                out.append(f"{q(o['label'])} is chosen more by {q(o['high'])} ({pct(hi)}) than by "
+                           f"{q(o['low'])} ({pct(lo)}).")
+            if m > 3:
+                out.append(f"{m - 3} more option{'s' if m - 3 > 1 else ''} differ; they are marked * in the table.")
+        else:
+            out[0] = (f"None of the {k} options differs clearly between the groups of {col} "
+                      f"(smallest adjusted {pval(res['p'])}).")
+            out.append("The differences you see in the table could be due to chance.")
+        out.append(f"The p-values are adjusted (Holm) because {k} options were tested at once, "
+                   "so a chance difference is not mistaken for a real one.")
     elif t == "gof":
         if sig:
             out.append(f"The answers are not equally common; {q(res['top'])} is chosen most often.")
