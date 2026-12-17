@@ -292,7 +292,7 @@ def test_export_writes_number_codes_as_numbers(tmp_path):
 def test_every_table_gets_the_total_banner(tmp_path):
     import openpyxl
 
-    df = pd.DataFrame({"visit": [1] * 8 + [2] * 4, "age": range(20, 32)})
+    df = pd.DataFrame({"visit": [1] * 14 + [2] * 6, "age": range(20, 40)})
     ds = Dataset(df, "t")
     ts = tables.build(ds, ["visit", "age"], [], False)
     path = tmp_path / "out.xlsx"
