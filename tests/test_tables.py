@@ -287,3 +287,16 @@ def test_export_writes_number_codes_as_numbers(tmp_path):
     stub = [ws.cell(r, 1).value for r in range(1, ws.max_row + 1)]
     assert 1 in stub and 2 in stub and 3 in stub and "1" not in stub
     assert ws.sheet_view.zoomScale == 100
+
+
+def test_every_table_gets_the_total_banner(tmp_path):
+    import openpyxl
+
+    df = pd.DataFrame({"visit": [1] * 8 + [2] * 4, "age": range(20, 32)})
+    ds = Dataset(df, "t")
+    ts = tables.build(ds, ["visit", "age"], [], False)
+    path = tmp_path / "out.xlsx"
+    export.write(str(path), ts, layout="single")
+    ws = openpyxl.load_workbook(path)["Tables"]
+    cells = [ws.cell(r, c).value for r in range(1, ws.max_row + 1) for c in (2, 3)]
+    assert cells.count("Total") == 2 and "N" in cells and "%" in cells and "Value" in cells
