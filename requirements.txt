@@ -1,0 +1,9 @@
+# What the app needs to run from source (the Windows build adds pywebview and PyInstaller).
+pandas>=2.2
+numpy>=1.26
+scipy>=1.11
+pyreadstat>=1.2.7
+openpyxl>=3.1
+xlrd>=2.0
+Flask>=3.0
+waitress>=3.0

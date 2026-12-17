@@ -1,0 +1,201 @@
+"""The local web server behind the app window. It listens on 127.0.0.1 only.
+
+The window (web/index.html) talks to it with small JSON requests. One dataset is open at a time.
+"""
+from __future__ import annotations
+
+import io
+import logging
+import tempfile
+import threading
+import uuid
+from pathlib import Path
+
+from flask import Flask, jsonify, request, send_file, send_from_directory
+
+from . import APP_NAME, __version__, export, stats, tables
+from .data import EXTENSIONS, FORMATS, KIND_NAMES, DataError, Dataset, excel_sheets, load
+from .sample import sample_dataset
+
+log = logging.getLogger(__name__)
+WEB = Path(__file__).resolve().parent / "web"
+
+
+class State:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.ds: Dataset | None = None
+        self.pending: dict[str, tuple[str, str]] = {}  # token -> (path, display name)
+        self.upload_dir = Path(tempfile.mkdtemp(prefix="quantanalyst-"))
+
+
+def create_app(state: State | None = None) -> Flask:
+    app = Flask(__name__, static_folder=None)
+    app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 ** 3
+    st = state or State()
+    app.config["QA_STATE"] = st
+
+    def ds() -> Dataset:
+        if st.ds is None:
+            raise DataError("Open a data file first.")
+        return st.ds
+
+    @app.errorhandler(DataError)
+    def data_error(e):
+        return jsonify(error=str(e)), 400
+
+    @app.errorhandler(Exception)
+    def any_error(e):
+        from werkzeug.exceptions import HTTPException
+
+        if isinstance(e, HTTPException):
+            return jsonify(error=e.description), e.code
+        log.exception("Unexpected error")
+        return jsonify(error=f"Something went wrong: {type(e).__name__}: {e}"), 500
+
+    # ---- page ----------------------------------------------------------------------------
+    @app.get("/")
+    def index():
+        return send_from_directory(WEB, "index.html", max_age=0)
+
+    @app.get("/web/<path:name>")
+    def web(name):
+        return send_from_directory(WEB, name, max_age=0)
+
+    @app.get("/api/ping")
+    def ping():
+        return jsonify(app=APP_NAME, version=__version__)
+
+    @app.get("/api/state")
+    def state_info():
+        with st.lock:
+            return jsonify(version=__version__, formats=FORMATS, extensions=EXTENSIONS,
+                           kinds=KIND_NAMES, dataset=st.ds.info() if st.ds else None)
+
+    # ---- opening data --------------------------------------------------------------------
+    def _open(path: str, name: str, sheet: str | None = None):
+        if sheet is None:
+            sheets = excel_sheets(path)
+            if len(sheets) > 1:
+                token = uuid.uuid4().hex
+                st.pending[token] = (path, name)
+                return jsonify(choose_sheet=sheets, token=token, name=name)
+        new = load(path, sheet=sheet, display_name=name)
+        if new.n_cols == 0:
+            raise DataError("This file has no columns of data.")
+        with st.lock:
+            st.ds = new
+        return jsonify(dataset=new.info())
+
+    @app.post("/api/upload")
+    def upload():
+        f = request.files.get("file")
+        if not f or not f.filename:
+            raise DataError("No file was received.")
+        name = Path(f.filename).name
+        if Path(name).suffix.lower() not in EXTENSIONS:
+            raise DataError(f"“{Path(name).suffix or name}” files are not supported. "
+                            f"Open one of: {', '.join(EXTENSIONS)}.")
+        dest = st.upload_dir / f"{uuid.uuid4().hex}{Path(name).suffix.lower()}"
+        f.save(dest)
+        return _open(str(dest), name)
+
+    @app.post("/api/open")
+    def open_path():
+        body = request.get_json(force=True) or {}
+        if body.get("token"):
+            path, name = st.pending.pop(body["token"], (None, None))
+            if not path:
+                raise DataError("Please open the file again.")
+            return _open(path, name, sheet=body.get("sheet"))
+        path = body.get("path") or ""
+        if not path:
+            raise DataError("No file was chosen.")
+        return _open(path, Path(path).name, sheet=body.get("sheet"))
+
+    @app.post("/api/sample")
+    def sample():
+        with st.lock:
+            st.ds = sample_dataset()
+            return jsonify(dataset=st.ds.info())
+
+    @app.post("/api/close")
+    def close():
+        with st.lock:
+            st.ds = None
+        return jsonify(ok=True)
+
+    # ---- browsing ------------------------------------------------------------------------
+    @app.get("/api/rows")
+    def rows():
+        d = ds()
+        start = max(0, int(request.args.get("start", 0)))
+        count = min(1000, max(1, int(request.args.get("count", 200))))
+        labels = request.args.get("labels", "1") != "0"
+        return jsonify(start=start, rows=d.rows(start, count, labels), total=d.n_rows)
+
+    @app.get("/api/variable/<path:name>")
+    def variable(name):
+        d = ds()
+        v = d.var(name)
+        info = v.as_dict()
+        info["value_labels"] = [{"code": k if not isinstance(k, float) else str(k), "label": t}
+                                for k, t in v.value_labels.items()]
+        if v.kind == "numeric":
+            t = tables.summary(d, name, [], False)
+            info["summary"] = {r["stat"]: r["cells"][0]["value"] for r in t["rows"]}
+        elif v.n_unique <= 200:
+            t = tables.crosstab(d, name, [], False, False)
+            info["top"] = [{"label": r["label"], "n": r["cells"][0]["n"], "pct": r["cells"][0]["c"]}
+                           for r in t["rows"] if r["type"] == "cat"][:12]
+        return jsonify(info)
+
+    @app.post("/api/variable/<path:name>/kind")
+    def set_kind(name):
+        d = ds()
+        d.set_kind(name, (request.get_json(force=True) or {}).get("kind", ""))
+        return jsonify(dataset=d.info())
+
+    @app.post("/api/weight")
+    def weight():
+        d = ds()
+        d.set_weight((request.get_json(force=True) or {}).get("name"))
+        return jsonify(dataset=d.info())
+
+    # ---- analysis ------------------------------------------------------------------------
+    @app.post("/api/tables")
+    def make_tables():
+        body = request.get_json(force=True) or {}
+        result = tables.build(ds(), body.get("rows") or [], body.get("cols") or [],
+                              nested=bool(body.get("nested")), show_missing=bool(body.get("show_missing")))
+        return jsonify(tables=result)
+
+    @app.post("/api/test")
+    def run_test():
+        body = request.get_json(force=True) or {}
+        return jsonify(result=stats.run(ds(), body.get("test", ""), body.get("row", ""), body.get("col")))
+
+    @app.post("/api/export")
+    def do_export():
+        body = request.get_json(force=True) or {}
+        items = body.get("tables") or []
+        if not items:
+            raise DataError("There are no tables to export.")
+        opts = dict(display=body.get("display", "both"), pct=body.get("pct", "c"),
+                    layout=body.get("layout", "sheets"),
+                    dataset_name=st.ds.name if st.ds else "", decimals=int(body.get("decimals", 1)))
+        path = body.get("path")
+        if path:
+            try:
+                export.write(path, items, **opts)
+            except PermissionError:
+                raise DataError("The file could not be saved. If it is open in Excel, close it "
+                                "and try again.") from None
+            return jsonify(saved=path)
+        buf = io.BytesIO()
+        export.write(buf, items, **opts)
+        buf.seek(0)
+        return send_file(buf, as_attachment=True, download_name=body.get("filename") or "QuantAnalyst tables.xlsx",
+                         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+    return app

@@ -1,0 +1,268 @@
+"""Choosing and running statistical tests.
+
+suggest() looks at the kind of variables in a table and offers the right test(s), each with a
+one-line reason a non-statistician can follow. run() performs one test and returns its numbers
+plus a plain-language reading (written by interpret.py).
+"""
+from __future__ import annotations
+
+import numpy as np
+from scipy import stats as st
+
+from . import interpret
+from .data import Dataset, DataError
+
+ALPHA = 0.05
+
+TESTS = {
+    "gof": "Chi-square goodness-of-fit test",
+    "chi2": "Chi-square test of independence",
+    "fisher": "Fisher's exact test",
+    "ttest": "Independent samples t-test",
+    "anova": "One-way ANOVA",
+    "mannwhitney": "Mann-Whitney U test",
+    "kruskal": "Kruskal-Wallis test",
+    "correlation": "Correlation test (Pearson and Spearman)",
+}
+
+
+def suggest(ds: Dataset, row: str, cols: list[str], nested: bool = False) -> list[dict]:
+    rv = ds.var(row)
+    out = []
+
+    def add(test, col, why, primary=True):
+        out.append({"test": test, "name": TESTS[test], "row": row, "col": col, "why": why,
+                    "primary": primary})
+
+    if not cols:
+        if rv.kind != "numeric" and len(ds.categories(row)) >= 2:
+            add("gof", None, "Checks whether all answers are equally common.", primary=False)
+        return out
+    for c in cols:
+        cv = ds.var(c)
+        if rv.kind != "numeric" and cv.kind != "numeric":
+            add("chi2", c, f"Both are categories: checks whether {rv.title} is related to {cv.title}.")
+        elif rv.kind == "numeric" and cv.kind == "numeric":
+            add("correlation", c, f"Both are numbers: checks whether {rv.title} rises or falls "
+                                  f"with {cv.title}.")
+        else:
+            num, grp = (row, c) if rv.kind == "numeric" else (c, row)
+            k = _groups_with_data(ds, num, grp)
+            nt, gt = ds.var(num).title, ds.var(grp).title
+            if k == 2:
+                add("ttest", c, f"Compares the average {nt} between the two groups of {gt}.")
+                add("mannwhitney", c, "Same question without assuming a bell-shaped spread; "
+                                      "better for skewed data or outliers.", primary=False)
+            elif k >= 3:
+                add("anova", c, f"Compares the average {nt} across the {k} groups of {gt}.")
+                add("kruskal", c, "Same question without assuming a bell-shaped spread; "
+                                  "better for skewed data or outliers.", primary=False)
+    return out
+
+
+def _groups_with_data(ds: Dataset, num: str, grp: str) -> int:
+    from .tables import category_index
+
+    x = ds.numbers(num).to_numpy()
+    g = category_index(ds, grp)
+    ok = ~np.isnan(x) & (g >= 0)
+    return len(np.unique(g[ok]))
+
+
+def run(ds: Dataset, test: str, row: str, col: str | None) -> dict:
+    if test not in TESTS:
+        raise DataError("Unknown test.")
+    rv = ds.var(row)
+    cv = ds.var(col) if col else None
+    if test == "gof":
+        res = _gof(ds, row)
+    elif test in ("chi2", "fisher"):
+        res = _chi2(ds, row, col, force_fisher=test == "fisher")
+    elif test == "correlation":
+        res = _correlation(ds, row, col)
+    else:
+        num, grp = (row, col) if rv.kind == "numeric" else (col, row)
+        res = _groups(ds, test, num, grp)
+    res.setdefault("test", test)
+    res.setdefault("name", TESTS[res["test"]])
+    res["row"], res["col"] = row, col
+    res["row_title"] = rv.title
+    res["col_title"] = cv.title if cv else None
+    res["significant"] = res.get("p") is not None and res["p"] < ALPHA
+    res["alpha"] = ALPHA
+    if ds.weight:
+        res.setdefault("warnings", []).append(
+            "Tests use the unweighted data, as most simple tests assume one row per person.")
+    res["interpretation"] = interpret.test(res)
+    return res
+
+
+# ---- category tests ----------------------------------------------------------------------
+def _counts(ds: Dataset, row: str, col: str) -> tuple[np.ndarray, list[str], list[str]]:
+    from .tables import category_index
+
+    r, c = category_index(ds, row), category_index(ds, col)
+    rcats, ccats = ds.categories(row), ds.categories(col)
+    ok = (r >= 0) & (c >= 0)
+    table = np.zeros((len(rcats), len(ccats)))
+    np.add.at(table, (r[ok], c[ok]), 1)
+    keep_r, keep_c = table.sum(1) > 0, table.sum(0) > 0
+    table = table[keep_r][:, keep_c]
+    rl = [t for (_, t), k in zip(rcats, keep_r) if k]
+    cl = [t for (_, t), k in zip(ccats, keep_c) if k]
+    return table, rl, cl
+
+
+def _chi2(ds: Dataset, row: str, col: str, force_fisher=False) -> dict:
+    table, rl, cl = _counts(ds, row, col)
+    n = int(table.sum())
+    if table.shape[0] < 2 or table.shape[1] < 2:
+        raise DataError("The test needs at least two answers in each variable that have data.")
+    expected = st.contingency.expected_freq(table)
+    small = float((expected < 5).mean())
+    warnings = []
+    if table.shape == (2, 2) and (force_fisher or (expected < 5).any()):
+        odds, p = st.fisher_exact(table)
+        res = {"test": "fisher", "statistic": None, "statistic_label": None, "df": None, "p": float(p),
+               "n": n}
+        if not force_fisher:
+            warnings.append("Some expected counts are below 5, so Fisher's exact test was used "
+                            "instead of chi-square.")
+    else:
+        chi2, p, dof, _ = st.chi2_contingency(table, correction=False)
+        res = {"test": "chi2", "statistic": float(chi2), "statistic_label": "χ²", "df": int(dof),
+               "p": float(p), "n": n}
+        if small > 0.2:
+            warnings.append(f"{small:.0%} of cells have expected counts below 5, so the result may "
+                            "be unreliable. Combining small categories can help.")
+    k = min(table.shape) - 1
+    chi2_for_v = st.chi2_contingency(table, correction=False)[0]
+    v = float(np.sqrt(chi2_for_v / (n * k))) if n and k else None
+    res.update({"effect": v, "effect_label": "Cramér's V", "effect_words": _words_v(v),
+                "warnings": warnings})
+    return res
+
+
+def _gof(ds: Dataset, row: str) -> dict:
+    from .tables import category_index
+
+    idx = category_index(ds, row)
+    k = len(ds.categories(row))
+    counts = np.bincount(idx[idx >= 0], minlength=k)
+    if k < 2 or counts.sum() == 0:
+        raise DataError("The test needs at least two answers with data.")
+    chi2, p = st.chisquare(counts)
+    top = int(np.argmax(counts))
+    return {"statistic": float(chi2), "statistic_label": "χ²", "df": k - 1, "p": float(p),
+            "n": int(counts.sum()), "top": ds.categories(row)[top][1], "warnings": []}
+
+
+# ---- comparing groups --------------------------------------------------------------------
+def _groups(ds: Dataset, test: str, num: str, grp: str) -> dict:
+    from .tables import category_index
+
+    x = ds.numbers(num).to_numpy()
+    g = category_index(ds, grp)
+    cats = ds.categories(grp)
+    ok = ~np.isnan(x) & (g >= 0)
+    samples, names = [], []
+    for i, (_, label) in enumerate(cats):
+        s = x[ok & (g == i)]
+        if len(s):
+            samples.append(s)
+            names.append(label)
+    if len(samples) < 2:
+        raise DataError("The test needs at least two groups with data.")
+    if test in ("ttest", "mannwhitney") and len(samples) != 2:
+        test = "anova" if test == "ttest" else "kruskal"
+    if test in ("anova", "kruskal") and len(samples) == 2:
+        test = "ttest" if test == "anova" else "mannwhitney"
+    groups = [{"label": n, "n": int(len(s)), "mean": float(np.mean(s)),
+               "median": float(np.median(s)),
+               "sd": float(np.std(s, ddof=1)) if len(s) > 1 else None}
+              for n, s in zip(names, samples)]
+    warnings = []
+    if any(len(s) < 2 for s in samples):
+        raise DataError("Each group needs at least two values for this test.")
+    if test == "ttest":
+        t, p = st.ttest_ind(samples[0], samples[1], equal_var=False)
+        n1, n2 = len(samples[0]), len(samples[1])
+        sp = np.sqrt(((n1 - 1) * np.var(samples[0], ddof=1) + (n2 - 1) * np.var(samples[1], ddof=1))
+                     / (n1 + n2 - 2))
+        d = float((np.mean(samples[0]) - np.mean(samples[1])) / sp) if sp > 0 else None
+        res = {"statistic": float(t), "statistic_label": "t", "df": _welch_df(*samples), "p": float(p),
+               "effect": d, "effect_label": "Cohen's d", "effect_words": _words_d(d)}
+    elif test == "anova":
+        f, p = st.f_oneway(*samples)
+        allx = np.concatenate(samples)
+        ss_between = sum(len(s) * (np.mean(s) - allx.mean()) ** 2 for s in samples)
+        ss_total = ((allx - allx.mean()) ** 2).sum()
+        eta = float(ss_between / ss_total) if ss_total > 0 else None
+        res = {"statistic": float(f), "statistic_label": "F",
+               "df": f"{len(samples) - 1}, {len(allx) - len(samples)}", "p": float(p),
+               "effect": eta, "effect_label": "Eta squared (η²)", "effect_words": _words_eta(eta)}
+        if min(len(s) for s in samples) < 5:
+            warnings.append("Some groups have fewer than 5 values; the result may be unreliable.")
+    elif test == "mannwhitney":
+        u, p = st.mannwhitneyu(samples[0], samples[1], alternative="two-sided")
+        n1, n2 = len(samples[0]), len(samples[1])
+        r = float(1 - 2 * u / (n1 * n2))  # rank-biserial correlation
+        res = {"statistic": float(u), "statistic_label": "U", "df": None, "p": float(p),
+               "effect": r, "effect_label": "Rank-biserial r", "effect_words": _words_r(r)}
+    else:
+        h, p = st.kruskal(*samples)
+        n = sum(len(s) for s in samples)
+        eps = float(h / (n - 1)) if n > 1 else None
+        res = {"statistic": float(h), "statistic_label": "H", "df": len(samples) - 1, "p": float(p),
+               "effect": eps, "effect_label": "Epsilon squared (ε²)", "effect_words": _words_eta(eps)}
+    res.update({"test": test, "n": int(sum(len(s) for s in samples)), "groups": groups,
+                "numeric_title": ds.var(num).title, "group_title": ds.var(grp).title,
+                "warnings": warnings})
+    return res
+
+
+def _welch_df(a, b) -> float:
+    va, vb = np.var(a, ddof=1) / len(a), np.var(b, ddof=1) / len(b)
+    denom = va ** 2 / (len(a) - 1) + vb ** 2 / (len(b) - 1)
+    return round(float((va + vb) ** 2 / denom), 2) if denom > 0 else float(len(a) + len(b) - 2)
+
+
+# ---- two numbers -------------------------------------------------------------------------
+def _correlation(ds: Dataset, row: str, col: str) -> dict:
+    x, y = ds.numbers(row).to_numpy(), ds.numbers(col).to_numpy()
+    ok = ~np.isnan(x) & ~np.isnan(y)
+    x, y = x[ok], y[ok]
+    if len(x) < 3 or np.std(x) == 0 or np.std(y) == 0:
+        raise DataError("A correlation needs at least three pairs of values that vary.")
+    r, p = st.pearsonr(x, y)
+    rho, p_s = st.spearmanr(x, y)
+    return {"statistic": float(r), "statistic_label": "Pearson r", "df": len(x) - 2, "p": float(p),
+            "effect": float(r), "effect_label": "Pearson r", "effect_words": _words_r(r),
+            "spearman": float(rho), "spearman_p": float(p_s), "n": int(len(x)), "warnings": []}
+
+
+# ---- effect size words -------------------------------------------------------------------
+def _band(value, cuts, words):
+    if value is None or np.isnan(value):
+        return None
+    a = abs(value)
+    for cut, word in zip(cuts, words):
+        if a < cut:
+            return word
+    return words[-1]
+
+
+def _words_v(v):
+    return _band(v, [0.1, 0.3, 0.5], ["negligible", "weak", "moderate", "strong"])
+
+
+def _words_r(r):
+    return _band(r, [0.1, 0.3, 0.5], ["negligible", "weak", "moderate", "strong"])
+
+
+def _words_d(d):
+    return _band(d, [0.2, 0.5, 0.8], ["negligible", "small", "medium", "large"])
+
+
+def _words_eta(e):
+    return _band(e, [0.01, 0.06, 0.14], ["negligible", "small", "medium", "large"])

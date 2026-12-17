@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuantAnalyst</title>
+  <link rel="icon" href="/web/favicon.png">
+  <link rel="stylesheet" href="/web/app.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="9" fill="currentColor"/><rect x="8.5" y="15" width="3.6" height="9" rx="1.8" fill="#fff"/><rect x="14.2" y="8" width="3.6" height="16" rx="1.8" fill="#fff" opacity=".92"/><rect x="19.9" y="12" width="3.6" height="12" rx="1.8" fill="#fff" opacity=".8"/></svg>
+        </span>
+        <span class="brand-name">QuantAnalyst</span>
+      </div>
+      <div id="file-info" class="file-info"></div>
+      <nav id="views" class="segmented views" hidden>
+        <button data-view="data">Data</button>
+        <button data-view="analyze">Tables &amp; tests</button>
+      </nav>
+      <div class="top-actions">
+        <div id="weight-box" class="weight-box" hidden></div>
+        <button id="open-btn" class="btn btn-ghost" title="Open a data file (Ctrl+O)">
+          <svg class="i" viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/></svg>
+          <span>Open file</span>
+        </button>
+      </div>
+    </header>
+    <div class="body">
+      <aside id="sidebar" class="sidebar" hidden></aside>
+      <main id="main" class="main"></main>
+      <aside id="drawer" class="drawer" hidden></aside>
+    </div>
+  </div>
+  <input id="file-input" type="file" hidden>
+  <div id="modal-root"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="drop-overlay" class="drop-overlay" hidden><div>Drop your data file to open it</div></div>
+  <script src="/web/app.js"></script>
+</body>
+</html>
