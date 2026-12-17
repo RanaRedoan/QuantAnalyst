@@ -1149,6 +1149,8 @@ async function renderDrawer() {
         </select>
         <p class="hint">Categories get frequency tables and percentages. Numbers get averages.</p>
       </div>
+      ${numberLike(v) ? `<div class="field"><button class="btn" id="dr-groups" style="width:100%;justify-content:center"><span>${v.groups ? "Edit ranges…" : "Group into ranges…"}</span></button>
+        <p class="hint">${v.view === "groups" ? "Tables show this variable in your ranges." : "Show this number in ranges such as “1 to 4 members”."}</p></div>` : ""}
       ${v.code_list ? `<div class="field"><button class="btn" id="dr-split" style="width:100%;justify-content:center">${ICON.mr}<span>Use as multiple response (split codes)</span></button>
         <p class="hint">The answers look like codes such as “1 3 5”: one select-all question in one variable.</p></div>` : ""}
     </div>
@@ -1164,6 +1166,7 @@ async function renderDrawer() {
     } catch (err) { fail(err); renderDrawer(); }
   };
   $("#dr-split") && ($("#dr-split").onclick = () => makeSplit(name));
+  $("#dr-groups") && ($("#dr-groups").onclick = () => groupsDialog(name));
   $("#dr-analyze").onclick = () => {
     if (!S.rows.includes(name)) S.rows = [...S.rows.filter((n) => n !== name), name];
     S.cols = S.cols.filter((n) => n !== name);
@@ -1350,8 +1353,13 @@ function cardHTML(t, i) {
       <div class="card-error">${esc(t.message)}</div></article>`;
   }
   const chart = PREFS.charts && t.chart ? `<div class="chart-box"><h5>Chart <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(t.chart.measure || "")}</span>${incBox(i, "chart", f.chart, "Put this chart in the Excel file")}</h5>${chartHTML(t.chart)}</div>` : "";
+  const v = t.kind !== "mr" ? varByName(t.row_var) : null;
+  const viewSwitch = v && numberLike(v) ? `<span class="segmented view-switch" title="How to show this numeric variable">
+      <button data-view-var="${esc(v.name)}" data-mode="table" class="${v.view === "table" ? "on" : ""}" title="One row for each value">Full table</button>
+      <button data-view-var="${esc(v.name)}" data-mode="summary" class="${v.view === "summary" ? "on" : ""}" title="N, mean, SD, median, mode, min, max">Summary</button>
+      <button data-view-var="${esc(v.name)}" data-mode="groups" class="${v.view === "groups" ? "on" : ""}" title="Your own ranges, e.g. 1 to 4 members">Ranges…</button></span>` : "";
   return `<article class="card ${f.table ? "" : "excluded"}" data-card="${i}">
-    <div class="card-head"><div><span class="num">${i + 1}</span><h3>${esc(t.title)}</h3><span class="sub">${esc(t.subtitle)}</span></div>${tools}</div>
+    <div class="card-head"><div><span class="num">${i + 1}</span><h3>${esc(t.title)}</h3><span class="sub">${esc(t.subtitle)}</span></div>${viewSwitch}${tools}</div>
     <div class="card-body"><div class="table-wrap">${tableHTML(t)}</div>${chart}</div>
     ${t.notes && t.notes.length ? `<div class="notes">${t.notes.map(esc).join(" ")}</div>` : ""}
     ${t.interpretation && t.interpretation.length ? `<div class="reading"><div class="sec-title">What this shows ${incBox(i, "reading", f.reading, "Put this explanation in the Excel file")}</div><ul>${t.interpretation.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
@@ -1575,6 +1583,10 @@ function wireCards(area) {
     flagsOf(t)[c.dataset.flag] = c.checked;
     if (c.dataset.flag === "table") { renderResults(); renderToolbarState(); $("#export-btn").disabled = !S.results.some((x) => x.kind !== "error" && flagsOf(x).table); }
   });
+  area.querySelectorAll("[data-view-var]").forEach((b) => b.onclick = () => {
+    if (b.dataset.mode === "groups") return groupsDialog(b.dataset.viewVar);
+    setVarView(b.dataset.viewVar, { mode: b.dataset.mode });
+  });
   area.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => copyTables([S.results[+b.dataset.copy]]));
   area.querySelectorAll("[data-drop]").forEach((b) => b.onclick = () => {
     const t = S.results[+b.dataset.drop];
@@ -1590,6 +1602,87 @@ function wireCards(area) {
     const card = area.querySelector(`[data-card="${b.dataset.test}"]`);
     if (card) { card.outerHTML = cardHTML(t, +b.dataset.test); wireCards(area); }
   });
+}
+
+// ---------------------------------------------------------------- numeric variables: full table, summary or ranges
+// stored as numbers, and the numbers mean amounts (not codes such as 1 = Male)
+const numberLike = (v) => v.numeric_storage && !v.binary && v.kind !== "text" && v.kind !== "date" && (v.kind === "numeric" || !v.has_value_labels);
+
+async function setVarView(name, body) {
+  try {
+    S.ds = (await api(`/api/variable/${encodeURIComponent(name)}/view`, body)).dataset;
+    S.testCache = {};
+    if (S.view === "analyze") rebuild(); else render();
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+
+function suggestRanges(lo, hi, whole, k) {
+  const out = [];
+  if (whole) {
+    const n = Math.max(1, Math.min(k, hi - lo + 1)), size = Math.ceil((hi - lo + 1) / n);
+    for (let a = lo; a <= hi; a += size) out.push({ min: a, max: Math.min(hi, a + size - 1) });
+  } else {
+    const w = (hi - lo) / k, r = (x) => Math.round(x * 100) / 100;
+    for (let i = 0; i < k; i++) out.push({ min: r(lo + i * w), max: i === k - 1 ? r(hi) : r(lo + (i + 1) * w - 0.01) });
+  }
+  return out.map((g) => ({ ...g, label: `${g.min} to ${g.max}`, auto: true }));
+}
+
+async function groupsDialog(name) {
+  let v;
+  try { v = await api(`/api/variable/${encodeURIComponent(name)}`); } catch (e) { return fail(e); }
+  if (!v.range) return toast("This variable has no numbers to group.", "error");
+  const [lo, hi] = v.range;
+  let rows = (v.groups || []).map((g) => ({ ...g, auto: g.label === `${g.min} to ${g.max}` }));
+  if (!rows.length) rows = suggestRanges(lo, hi, v.whole, 4);
+  const draw = (m) => {
+    $("#g-rows", m).innerHTML = rows.map((g, i) => `
+      <div class="g-row" data-i="${i}">
+        <input class="input mono" data-k="min" value="${esc(g.min)}" inputmode="decimal" aria-label="From">
+        <span class="muted">to</span>
+        <input class="input mono" data-k="max" value="${esc(g.max)}" inputmode="decimal" aria-label="To">
+        <input class="input" data-k="label" value="${esc(g.label)}" placeholder="Label, e.g. 1 to 4 members" aria-label="Label">
+        <button class="icon-btn" data-del="${i}" title="Remove this range">${ICON.x}</button>
+      </div>`).join("");
+    m.querySelectorAll(".g-row input").forEach((inp) => inp.oninput = () => {
+      const g = rows[+inp.closest(".g-row").dataset.i], k = inp.dataset.k;
+      g[k] = inp.value;
+      if (k === "label") g.auto = false;
+      else if (g.auto) { g.label = `${g.min} to ${g.max}`; inp.closest(".g-row").querySelector("[data-k=label]").value = g.label; }
+    });
+    m.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => { rows.splice(+b.dataset.del, 1); draw(m); });
+  };
+  modal(dlg(`Ranges for ${esc(v.name)}`, `
+    <p>${esc(v.title)} goes from <b>${esc(fmtStat(lo, v.whole ? "n" : ""))}</b> to <b>${esc(fmtStat(hi, v.whole ? "n" : ""))}</b>. Set each range's lowest and highest value (both included) and the label to show, e.g. 1 to 4 = “1 to 4 members”.</p>
+    <div class="g-head"><span>From</span><span></span><span>To</span><span>Label</span><span></span></div>
+    <div id="g-rows"></div>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
+      <button class="btn btn-sm" id="g-add">Add a range</button>
+      <span class="spacer" style="flex:1"></span>
+      <span class="muted">Suggest</span><select class="select" id="g-k">${[2, 3, 4, 5, 6, 8, 10].map((k) => `<option ${k === 4 ? "selected" : ""}>${k}</option>`).join("")}</select>
+      <button class="btn btn-sm" id="g-suggest">equal ranges</button>
+    </div>
+    <p class="hint">Values outside every range are left out of the table, with a note.</p>`,
+  `${v.groups ? `<span class="left"><button class="link" id="g-off">Stop using ranges</button></span>` : ""}<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="g-ok">Use these ranges</button>`),
+  (m) => {
+    draw(m);
+    $("#g-add", m).onclick = () => {
+      const last = rows[rows.length - 1];
+      const a = last ? +last.max + (v.whole ? 1 : 0.01) : lo;
+      rows.push({ min: a, max: a, label: `${a} to ${a}`, auto: true }); draw(m);
+      m.querySelector(".g-row:last-child [data-k=max]").focus();
+    };
+    $("#g-suggest", m).onclick = () => { rows = suggestRanges(lo, hi, v.whole, +$("#g-k", m).value); draw(m); };
+    $("#g-off", m) && ($("#g-off", m).onclick = async () => { if (await setVarView(name, { mode: v.kind === "numeric" ? "summary" : "table" })) closeModal(); });
+    $("#g-ok", m).onclick = async () => {
+      const groups = rows.map((g) => ({ min: String(g.min).trim(), max: String(g.max).trim(), label: g.label }));
+      if (await setVarView(name, { groups })) {
+        closeModal();
+        if (S.view === "data" && !S.rows.includes(name)) toast(`Tables of ${name} now use your ranges.`);
+      }
+    };
+  }, null, "wide");
 }
 
 // ---------------------------------------------------------------- copy as text (pastes into Excel or Word as a table)

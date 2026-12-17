@@ -2,6 +2,7 @@
 
 - **A desktop-style workspace**: a menu bar (File, Edit, View, Data, Statistics, Graphics, Window, Help) and toolbar, smaller and denser text, a Name | Label variable list, a properties pane, and a status bar. The open file's name is shown at the top instead of the logo.
 - **Dark theme and text size**: View › Theme, View › Larger / Smaller text (Ctrl+= and Ctrl+-), and Edit › Preferences for decimals, charts and highlighting.
+- **Numbers as a full table, a summary or your own ranges**: each table of a numeric variable has a switch. *Summary* shows N, mean, SD, median, mode, minimum and maximum; *Ranges* lets you set groups with a label, e.g. 1 to 4 = "1 to 4 members", 5 to 6 = "5 to 6 members". Ranges work in rows and columns, in charts, the export and saved projects.
 - **Recommended charts** with every table, and native Excel charts in the export.
 - **Include in export boxes** for each table's chart, "What this shows" and statistical tests: unticked parts are left out of the Excel file.
 - **Save your work as a project (.qap)** and open it later to carry on where you stopped. Double-click a .qap file to open it.

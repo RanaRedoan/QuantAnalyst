@@ -18,7 +18,7 @@ A Windows app that makes survey and spreadsheet analysis easy for everyone. Open
 - **Multiple-response questions** (select all that apply), laid out like Stata's mrtab. You choose the variables: tick them in the list (or filter by the question's stem and tick all shown) and combine them, or split one variable that holds codes such as "1 3 5".
 - **Recommended charts** next to each table: bars for frequencies, 100% stacked bars for crosstabs, grouped bars for multiple response, a histogram or mean bars for numbers.
 - **Many tables at once**: every question in Rows gets its own table, all split the same way.
-- **Numbers get averages**: numeric variables such as age or income show N, mean, standard deviation, median, minimum and maximum, for everyone and for each group.
+- **Numbers your way**: a numeric variable such as household size can be shown as a full table, as a summary (N, mean, standard deviation, median, mode, minimum, maximum) for everyone and for each group, or in your own labelled ranges such as "1 to 4 members".
 - **Suggested statistical tests**, picked from the kind of variables: chi-square (or Fisher's exact test for small 2×2 tables), t-test, ANOVA, Mann-Whitney, Kruskal-Wallis, correlation, and a goodness-of-fit test. Each comes with its effect size.
 - **Plain-language explanations** under every table and test, for example "Owns a smartphone and Area of residence are related: the differences you see in the table are unlikely to be due to chance alone."
 - **Survey weights**: pick a weight variable and all tables are weighted.

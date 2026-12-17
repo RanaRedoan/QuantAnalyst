@@ -194,7 +194,12 @@ def create_app(state: State | None = None) -> Flask:
     def variable(name):
         d = ds()
         v = d.var(name)
-        info = v.as_dict()
+        info = d._var_info(v)
+        if info["numeric_storage"]:
+            x = d.numbers(name).dropna()
+            if len(x):
+                info["range"] = [float(x.min()), float(x.max())]
+                info["whole"] = bool((x % 1 == 0).all())
         info["value_labels"] = [{"code": k if not isinstance(k, float) else str(k), "label": t}
                                 for k, t in v.value_labels.items()]
         if v.kind == "numeric":
@@ -210,6 +215,16 @@ def create_app(state: State | None = None) -> Flask:
     def set_kind(name):
         d = ds()
         d.set_kind(name, (request.get_json(force=True) or {}).get("kind", ""))
+        return jsonify(dataset=d.info())
+
+    @app.post("/api/variable/<path:name>/view")
+    def set_view(name):
+        d = ds()
+        body = request.get_json(force=True) or {}
+        if body.get("groups") is not None:
+            d.set_groups(name, body["groups"])
+        else:
+            d.set_view(name, body.get("mode", ""))
         return jsonify(dataset=d.info())
 
     @app.post("/api/mrset")

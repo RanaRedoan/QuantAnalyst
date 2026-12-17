@@ -111,6 +111,10 @@ class Dataset:
         # such as Q8_1, Q8_2 groups variables that are not one question.
         self.mr_sets: dict[str, dict] = {}
         self.sheet: str | None = None
+        # numeric variables shown as ranges ("1 to 4 members"): name -> [{min, max, label}]
+        self.groupings: dict[str, list[dict]] = {}
+        self.grouped: dict[str, str] = {}  # name -> its hidden grouped copy, while groups are in use
+        self.hidden: set[str] = set()
 
     # ---- facts -------------------------------------------------------------------------
     @property
@@ -119,7 +123,12 @@ class Dataset:
 
     @property
     def n_cols(self) -> int:
-        return self.df.shape[1]
+        return self.df.shape[1] - len(self.hidden)
+
+    @property
+    def columns(self) -> list[str]:
+        """The file's own variables, without helper copies made for grouped tables."""
+        return [c for c in self.df.columns if c not in self.hidden]
 
     def var(self, name: str) -> Variable:
         try:
@@ -135,9 +144,90 @@ class Dataset:
             "n_rows": self.n_rows,
             "n_cols": self.n_cols,
             "weight": self.weight,
-            "variables": [v.as_dict() for v in self.variables.values()],
+            "variables": [self._var_info(v) for n, v in self.variables.items() if n not in self.hidden],
             "mr_sets": [self.mr_info(k) for k in self.mr_sets],
         }
+
+    def _var_info(self, v: Variable) -> dict:
+        d = v.as_dict()
+        d["numeric_storage"] = is_numeric(self.df[v.name])
+        d["view"] = "groups" if v.name in self.grouped else ("summary" if v.kind == "numeric" else "table")
+        d["groups"] = self.groupings.get(v.name)
+        return d
+
+    # ---- showing a numeric variable as a full table, a summary, or ranges -----------------
+    def set_view(self, name: str, mode: str):
+        """table: one row per value · summary: mean, median, … · groups: the ranges set by the user."""
+        v = self.var(name)
+        if mode == "groups":
+            if not self.groupings.get(name):
+                raise DataError("Set the ranges first.")
+            self._make_grouped(name)
+            return
+        self._drop_grouped(name)
+        if mode == "summary":
+            self.set_kind(name, "numeric")
+        elif mode == "table":
+            self.set_kind(name, "categorical" if v.kind == "numeric" else v.kind)
+        else:
+            raise DataError(f"Unknown view “{mode}”.")
+
+    def set_groups(self, name: str, groups: list[dict]):
+        """Ranges such as 1–4 "1 to 4 members", 5–6 "5 to 6 members" (both ends included)."""
+        v = self.var(name)
+        if not is_numeric(self.df[name]):
+            raise DataError(f"“{v.title}” is not numeric, so it can't be grouped into ranges.")
+        clean = []
+        for i, g in enumerate(groups or [], start=1):
+            try:
+                lo, hi = float(g.get("min")), float(g.get("max"))
+            except (TypeError, ValueError):
+                raise DataError(f"Range {i}: enter a number for both From and To.") from None
+            if math.isnan(lo) or math.isnan(hi):
+                raise DataError(f"Range {i}: enter a number for both From and To.")
+            if lo > hi:
+                raise DataError(f"Range {i}: From ({format_value(lo)}) is bigger than To ({format_value(hi)}).")
+            label = str(g.get("label") or "").strip() or f"{format_value(lo)} to {format_value(hi)}"
+            clean.append({"min": _label_key(lo), "max": _label_key(hi), "label": label})
+        if not clean:
+            raise DataError("Add at least one range.")
+        for a, b in zip(sorted(clean, key=lambda g: g["min"]), sorted(clean, key=lambda g: g["min"])[1:]):
+            if b["min"] <= a["max"]:
+                raise DataError(f"The ranges “{a['label']}” and “{b['label']}” overlap.")
+        self.groupings[name] = clean
+        self._make_grouped(name)
+
+    def view_name(self, name: str) -> str:
+        """The variable to use in tables: the grouped copy while groups are in use."""
+        return self.grouped.get(name, name)
+
+    def outside_groups(self, name: str) -> int:
+        """How many answered values fall outside every range."""
+        x = self.numbers(name)
+        return int((x.notna() & self.df[self.grouped[name]].isna()).sum()) if name in self.grouped else 0
+
+    def _make_grouped(self, name: str):
+        v = self.var(name)
+        groups = self.groupings[name]
+        x = self.numbers(name)
+        codes = pd.Series(np.nan, index=self.df.index)
+        for i, g in enumerate(groups, start=1):
+            codes[(x >= g["min"]) & (x <= g["max"])] = i
+        new = self.grouped.get(name) or _free_name(f"{name}__grouped", self.df.columns)
+        self.df[new] = codes
+        labels = {i: g["label"] for i, g in enumerate(groups, start=1)}
+        self.variables[new] = Variable(name=new, label=v.title, kind="categorical", detected_kind="categorical",
+                                       value_labels=labels, dtype="float64",
+                                       n_missing=int(codes.isna().sum()), n_unique=int(codes.nunique()))
+        self.hidden.add(new)
+        self.grouped[name] = new
+
+    def _drop_grouped(self, name: str):
+        new = self.grouped.pop(name, None)
+        if new:
+            self.df.drop(columns=[new], inplace=True)
+            self.variables.pop(new, None)
+            self.hidden.discard(new)
 
     # ---- multiple response sets ---------------------------------------------------------
     def add_mr_set(self, members: list[str], title: str = "", stem: str = "") -> str:
@@ -270,7 +360,7 @@ class Dataset:
     def rows(self, start: int, count: int, use_labels: bool = True) -> list[list[str]]:
         part = self.df.iloc[start:start + count]
         out = []
-        cols = list(self.df.columns)
+        cols = self.columns
         columns = [part[c].tolist() for c in cols]
         for i in range(len(part)):
             out.append([self.value_text(c, columns[j][i], use_labels) for j, c in enumerate(cols)])
@@ -510,6 +600,13 @@ def _sorted_values(values: list) -> list:
     nums.sort(key=float)
     others.sort(key=lambda x: format_value(x).lower())
     return nums + others
+
+
+def _free_name(base: str, taken) -> str:
+    name, k = base, 2
+    while name in taken:
+        name, k = f"{base}{k}", k + 1
+    return name
 
 
 def _unique_names(names: list[str]) -> list[str]:

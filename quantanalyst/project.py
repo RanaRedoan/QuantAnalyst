@@ -32,6 +32,8 @@ def dumps(ds: Dataset, ui: dict) -> str:
              "source": st.get("source")}
             for st in ds.mr_sets.values()
         ],
+        "groupings": ds.groupings,
+        "grouped": sorted(ds.grouped),
         "ui": ui,
     }
     return json.dumps(proj, ensure_ascii=False, indent=1)
@@ -80,6 +82,13 @@ def apply(ds: Dataset, proj: dict) -> list[str]:
                 ds.add_mr_set(st.get("members") or [], title=st.get("title", ""), stem=st.get("stem") or "")
         except (DataError, KeyError) as e:
             warnings.append(f"Multiple-response set “{st.get('title', '')}” was not restored: {e}")
+    for name, groups in (proj.get("groupings") or {}).items():
+        try:
+            ds.set_groups(name, groups)
+            if name not in (proj.get("grouped") or []):
+                ds.set_view(name, "summary" if ds.var(name).kind == "numeric" else "table")
+        except DataError as e:
+            warnings.append(f"Ranges for “{name}” were not restored: {e}")
     if proj.get("weight"):
         try:
             ds.set_weight(proj["weight"])

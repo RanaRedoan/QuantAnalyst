@@ -394,6 +394,12 @@ table.qt { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .chart-box { flex: 1 1 340px; min-width: 300px; max-width: 640px; }
 .chart-box h5, .sec-title { margin: 0 0 4px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .sec-title .include { margin-left: auto; }
+.view-switch { margin-left: auto; flex: none; }
+.view-switch + .tools { margin-left: 8px; }
+.g-head, .g-row { display: grid; grid-template-columns: 80px 20px 80px 1fr 24px; gap: 6px; align-items: center; }
+.g-head { color: var(--muted); font-size: var(--fs-s); margin-bottom: 3px; }
+.g-row { margin-bottom: 4px; }
+.g-row .muted { text-align: center; }
 .chart { width: 100%; display: block; overflow: visible; }
 .chart text { fill: var(--muted); font-size: 10.5px; font-family: inherit; }
 .chart .lab { fill: var(--ink-2); }

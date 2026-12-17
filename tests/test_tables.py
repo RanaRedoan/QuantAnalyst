@@ -189,3 +189,42 @@ def test_nested_subtitle_follows_column_order(sample):
     t = tables.build(sample, ["education"], ["area", "sex"], nested=True)[0]
     assert t["subtitle"] == "By Area of residence › Sex of respondent"
     assert t["chart"]["type"] == "stacked" and t["chart"]["categories"][1] == "Urban · Male"
+
+
+def test_count_variable_as_table_summary_or_ranges(sample, tmp_path):
+    ds = sample
+    assert ds.var("hh_size").kind == "numeric"
+    t = tables.build(ds, ["hh_size"])[0]
+    assert t["kind"] == "summary" and any(r["stat"] == "mode" for r in t["rows"])
+    ds.set_view("hh_size", "table")
+    assert tables.build(ds, ["hh_size"], ["area"])[0]["kind"] == "crosstab"
+    ds.set_groups("hh_size", [{"min": 1, "max": 4, "label": "1 to 4 members"},
+                              {"min": 5, "max": 6, "label": "5 to 6 members"}])
+    g = tables.build(ds, ["hh_size"], ["area"])[0]
+    assert g["row_var"] == "hh_size" and g["grouped"]
+    assert [r["label"] for r in g["rows"]][:2] == ["1 to 4 members", "5 to 6 members"]
+    x = ds.numbers("hh_size")
+    assert g["rows"][-1]["cells"][0]["n"] == int(x.between(1, 6).sum())
+    assert ds.n_cols == 17 and len(ds.rows(0, 1)[0]) == 17  # the helper copy stays out of sight
+    assert any(v["name"] == "hh_size" and v["view"] == "groups" for v in ds.info()["variables"])
+    # as a column too
+    by = tables.build(ds, ["sex"], ["hh_size"])[0]
+    assert "5 to 6 members" in str(by["header"])
+    export.write(tmp_path / "g.xlsx", [g, by])
+    ds.set_view("hh_size", "summary")
+    assert tables.build(ds, ["hh_size"])[0]["kind"] == "summary"
+    from quantanalyst.data import DataError
+    with pytest.raises(DataError):
+        ds.set_groups("hh_size", [{"min": 1, "max": 5}, {"min": 4, "max": 8}])
+
+
+def test_grouped_ranges_saved_in_project(tmp_path):
+    from quantanalyst import project
+    from quantanalyst.sample import sample_dataset
+
+    ds = sample_dataset()
+    ds.set_groups("age", [{"min": 18, "max": 39, "label": "Under 40"}, {"min": 40, "max": 99, "label": "40+"}])
+    proj = project.loads(project.dumps(ds, {}))
+    again = sample_dataset()
+    assert project.apply(again, proj) == []
+    assert again.view_name("age") != "age" and again.groupings["age"][1]["label"] == "40+"
