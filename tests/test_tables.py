@@ -121,12 +121,19 @@ def mr_data():
                                              "C12_2": "Avro", "C12_98": "Other"})
 
 
-def test_multiple_response_detected_and_counted():
+def test_no_automatic_multiple_response_sets():
+    # names like C12_1 are not enough to say variables belong to one question (Rana's Sb_q8_5_*)
+    assert mr_data().mr_sets == {}
+
+
+def test_multiple_response_counted_like_mrtab():
     ds = mr_data()
-    assert list(ds.mr_sets) == ["$C12"]
+    name = ds.add_mr_set(["C12_1", "C12_2", "C12_98"], stem="C12")
+    assert name == "$C12"
     s = ds.mr_sets["$C12"]
-    assert s["members"] == ["C12_1", "C12_2", "C12_98"] and s["title"].startswith("C12: Which")
+    assert s["title"].startswith("C12: Which")
     t = tables.build(ds, ["$C12"])[0]
+    assert t["chart"]["type"] == "bar"
     assert t["kind"] == "mr"
     ridmik, avro, other, total = t["rows"]
     freq, of_responses, of_cases = (c["value"] for c in ridmik["cells"])
@@ -138,6 +145,7 @@ def test_multiple_response_detected_and_counted():
 
 def test_multiple_response_by_columns_and_export(tmp_path):
     ds = mr_data()
+    ds.add_mr_set(["C12_1", "C12_2", "C12_98"], stem="C12")
     ds.set_kind("sex", "categorical")
     t = tables.build(ds, ["$C12"], ["sex"])[0]
     assert [c["n"] for c in t["rows"][0]["cells"]] == [3, 2, 1]
@@ -148,7 +156,6 @@ def test_multiple_response_by_columns_and_export(tmp_path):
 
 def test_manual_multiple_response_set():
     ds = mr_data()
-    ds.remove_mr_set("$C12")
     name = ds.add_mr_set(["C12_1", "C12_2"], title="Keyboards")
     assert ds.mr_sets[name]["title"] == "Keyboards"
     from quantanalyst.data import DataError
@@ -161,6 +168,8 @@ def test_answer_string_split_into_options():
                        "sex": [1, 2, 1, 2, 1, 2, 1, 2]})
     ds = Dataset(df, "t", variable_labels={"q5": "Which apps?"},
                  value_labels={"sex": {1: "Male", 2: "Female"}})
+    assert ds.mr_sets == {}
+    assert ds.add_split_set("q5") == "$q5"
     assert ds.mr_sets["$q5"]["kind"] == "split"
     t = tables.build(ds, ["$q5"])[0]
     assert [r["cells"][0]["value"] for r in t["rows"]] == [4, 3, 4, 11]
@@ -169,8 +178,72 @@ def test_answer_string_split_into_options():
     assert by["rows"][-1]["label"] == "Valid cases"
 
 
-def test_answer_string_linked_to_its_yes_no_set():
-    df = pd.DataFrame({"C3": ["1 2", "2", "1"], "C3_1": [1, 0, 1], "C3_2": [1, 1, 0]} | {
-        "C3": ["1 2", "2", "1", "2", "1 2"], "C3_1": [1, 0, 1, 0, 1], "C3_2": [1, 1, 0, 1, 1]})
-    ds = Dataset(df, "t", variable_labels={"C3_1": "Tea", "C3_2": "Coffee"})
-    assert list(ds.mr_sets) == ["$C3"] and ds.mr_sets["$C3"]["source"] == "C3"
+def test_same_labels_get_names():
+    df = pd.DataFrame({"S_1": [1, 0, 1], "S_2": [0, 1, 1]})
+    ds = Dataset(df, "t", variable_labels={"S_1": "Agriculture", "S_2": "Agriculture"})
+    labels, _ = ds.mr_matrix(ds.add_mr_set(["S_1", "S_2"]))
+    assert labels == ["S_1: Agriculture", "S_2: Agriculture"]
+
+
+def test_nested_subtitle_follows_column_order(sample):
+    t = tables.build(sample, ["education"], ["area", "sex"], nested=True)[0]
+    assert t["subtitle"] == "By Area of residence › Sex of respondent"
+    assert t["chart"]["type"] == "stacked" and t["chart"]["categories"][1] == "Urban · Male"
+
+
+def test_count_variable_as_table_summary_or_ranges(sample, tmp_path):
+    ds = sample
+    assert ds.var("hh_size").kind == "numeric"
+    t = tables.build(ds, ["hh_size"])[0]
+    assert t["kind"] == "summary" and any(r["stat"] == "mode" for r in t["rows"])
+    ds.set_view("hh_size", "table")
+    assert tables.build(ds, ["hh_size"], ["area"])[0]["kind"] == "crosstab"
+    ds.set_groups("hh_size", [{"min": 1, "max": 4, "label": "1 to 4 members"},
+                              {"min": 5, "max": 6, "label": "5 to 6 members"}])
+    g = tables.build(ds, ["hh_size"], ["area"])[0]
+    assert g["row_var"] == "hh_size" and g["grouped"]
+    assert [r["label"] for r in g["rows"]][:2] == ["1 to 4 members", "5 to 6 members"]
+    x = ds.numbers("hh_size")
+    assert g["rows"][-1]["cells"][0]["n"] == int(x.between(1, 6).sum())
+    assert ds.n_cols == 17 and len(ds.rows(0, 1)[0]) == 17  # the helper copy stays out of sight
+    assert any(v["name"] == "hh_size" and v["view"] == "groups" for v in ds.info()["variables"])
+    # as a column too
+    by = tables.build(ds, ["sex"], ["hh_size"])[0]
+    assert "5 to 6 members" in str(by["header"])
+    export.write(tmp_path / "g.xlsx", [g, by])
+    ds.set_view("hh_size", "summary")
+    assert tables.build(ds, ["hh_size"])[0]["kind"] == "summary"
+    from quantanalyst.data import DataError
+    with pytest.raises(DataError):
+        ds.set_groups("hh_size", [{"min": 1, "max": 5}, {"min": 4, "max": 8}])
+
+
+def test_grouped_ranges_saved_in_project(tmp_path):
+    from quantanalyst import project
+    from quantanalyst.sample import sample_dataset
+
+    ds = sample_dataset()
+    ds.set_groups("age", [{"min": 18, "max": 39, "label": "Under 40"}, {"min": 40, "max": 99, "label": "40+"}])
+    proj = project.loads(project.dumps(ds, {}))
+    again = sample_dataset()
+    assert project.apply(again, proj) == []
+    assert again.view_name("age") != "age" and again.groupings["age"][1]["label"] == "40+"
+
+
+def test_export_table_chart_or_both(sample, tmp_path):
+    t = tables.build(sample, ["education"], ["area"])[0]
+    variants = [{**t, "export_chart": False}, {**t, "export_table": False, "export_chart": True},
+                {**t, "export_chart": True}]
+    import zipfile
+
+    import openpyxl
+
+    out = tmp_path / "c.xlsx"
+    export.write(out, variants, layout="sheets")
+    names = zipfile.ZipFile(out).namelist()
+    assert len([n for n in names if n.startswith("xl/charts/chart")]) == 2
+    wb = openpyxl.load_workbook(out)
+    only_table, only_chart, both = (wb[n] for n in wb.sheetnames[1:])
+    labels = lambda ws: [c.value for c in ws["A"]]
+    assert "Primary" in labels(only_table) and "Primary" in labels(both)
+    assert "Primary" not in labels(only_chart)

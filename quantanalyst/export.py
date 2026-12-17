@@ -91,6 +91,7 @@ def _contents_line(ws, i, t, ref):
 
 def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, decimals: int) -> int:
     """Write one table starting at `row`; returns the last row used."""
+    start_row = row
     ws.cell(row, 1, f"Table {number}. {t.get('title', '')}").font = Font(size=13, bold=True, color=INK)
     row += 1
     if t.get("subtitle"):
@@ -100,6 +101,16 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
         ws.cell(row, 1, t.get("message", "")).font = Font(color="B91C1C")
         return row
     row += 1
+    if t.get("chart") and t.get("export_chart") and not t.get("export_table", True):
+        # chart only: the chart where the table would be, then the reading and tests below it
+        try:
+            row = add_chart(ws, t["chart"], row, 1)
+        except Exception:  # noqa: BLE001
+            pass
+        for note in t.get("notes", []):
+            ws.cell(row, 1, note).font = Font(color=MUTED, italic=True, size=9)
+            row += 1
+        return _reading_and_tests(ws, t, row) - 1
     counts = t["value_type"] == "counts"
     per_leaf = 2 if counts and display == "both" else 1
     n_leaves = len(t["groups"])
@@ -183,14 +194,24 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     for note in t.get("notes", []):
         ws.cell(row, 1, note).font = Font(color=MUTED, italic=True, size=9)
         row += 1
-    if t.get("interpretation"):
+    row = _reading_and_tests(ws, t, row)
+    if t.get("chart") and t.get("export_chart", True):
+        try:
+            row = max(row, add_chart(ws, t["chart"], start_row, last_col + 2))
+        except Exception:  # noqa: BLE001 — never lose the tables over a chart
+            pass
+    return row - 1
+
+
+def _reading_and_tests(ws, t: dict, row: int) -> int:
+    if t.get("interpretation") and t.get("export_reading", True):
         row += 1
         ws.cell(row, 1, "What this shows").font = Font(bold=True, color=ACCENT)
         row += 1
         for s in t["interpretation"]:
             ws.cell(row, 1, f"• {s}").font = Font(color=INK)
             row += 1
-    for res in t.get("test_results", []) or []:
+    for res in (t.get("test_results", []) or []) if t.get("export_tests", True) else []:
         row += 1
         ws.cell(row, 1, res.get("name", "Test")).font = Font(bold=True, color=ACCENT)
         row += 1
@@ -202,7 +223,60 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
         for w in res.get("warnings", []):
             ws.cell(row, 1, f"Note: {w}").font = Font(color="B45309", italic=True, size=9)
             row += 1
-    return row - 1
+    return row
+
+
+PALETTE = ["257DE0", "F47230", "00B894", "F2A600", "EE7FAC", "008A17", "6A4CE2", "EC4647"]
+
+
+def add_chart(ws, spec: dict, top: int, left: int) -> int:
+    """A native Excel chart next to the table, drawn from a small data block beside it.
+    Returns the first row below the chart, so tables on one sheet never run under it."""
+    from openpyxl.chart import BarChart, Reference
+
+    cats, series = spec["categories"], spec["series"]
+    data_col = left + 11  # the chart covers about ten columns; its numbers sit just right of it
+    ws.cell(top, data_col, "Chart data").font = Font(bold=True, color=MUTED, size=9)
+    ws.cell(top + 1, data_col, spec.get("measure", "")).font = Font(color=MUTED, size=9)
+    for k, sr in enumerate(series, start=1):
+        ws.cell(top + 1, data_col + k, sr["name"]).font = Font(color=MUTED, size=9)
+    for i, cat in enumerate(cats, start=2):
+        ws.cell(top + i, data_col, cat).font = Font(color=MUTED, size=9)
+        for k, sr in enumerate(series, start=1):
+            v = sr["values"][i - 2]
+            c = ws.cell(top + i, data_col + k, None if v is None else round(float(v), 4))
+            c.number_format = "0.0" if spec.get("unit") == "%" else "#,##0.00"
+            c.font = Font(color=MUTED, size=9)
+    kind = spec["type"]
+    ch = BarChart()
+    ch.type = "col" if kind == "hist" else "bar"
+    if kind == "stacked":
+        ch.grouping = "percentStacked"
+        ch.overlap = 100
+    ch.gapWidth = 5 if kind == "hist" else 60
+    ch.title = spec.get("title", "")
+    ch.y_axis.title = spec.get("measure", "")
+    ch.y_axis.majorGridlines = None if kind == "stacked" else ch.y_axis.majorGridlines
+    ch.legend = None if len(series) < 2 else ch.legend
+    if ch.legend is not None:
+        ch.legend.position = "b"
+    data = Reference(ws, min_col=data_col + 1, max_col=data_col + len(series), min_row=top + 1,
+                     max_row=top + 1 + len(cats))
+    ch.add_data(data, titles_from_data=True)
+    ch.set_categories(Reference(ws, min_col=data_col, min_row=top + 2, max_row=top + 1 + len(cats)))
+    if ch.type == "bar":
+        ch.x_axis.scaling.orientation = "maxMin"  # first category on top, like the table
+    ch.x_axis.delete = False
+    ch.y_axis.delete = False
+    for k, sr in enumerate(ch.series):
+        color = PALETTE[k % len(PALETTE)]
+        sr.graphicalProperties.solidFill = color
+        sr.graphicalProperties.line.solidFill = color
+    rows_tall = max(14, min(32, 4 + len(cats) * (len(series) if kind == "grouped" else 1)))
+    ch.height = rows_tall * 0.53
+    ch.width = 17
+    ws.add_chart(ch, ws.cell(top, left).coordinate)
+    return top + rows_tall + 1
 
 
 def test_line(res: dict) -> str:

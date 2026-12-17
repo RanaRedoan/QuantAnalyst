@@ -34,6 +34,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -46,6 +47,13 @@ Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "..\dist\QuantAnalyst\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Registry]
+; double-clicking a .qap project opens it in QuantAnalyst (per user, no admin rights needed)
+Root: HKCU; Subkey: "Software\Classes\.qap"; ValueType: string; ValueName: ""; ValueData: "QuantAnalyst.Project"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\QuantAnalyst.Project"; ValueType: string; ValueName: ""; ValueData: "QuantAnalyst project"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\QuantAnalyst.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\QuantAnalyst.exe,0"
+Root: HKCU; Subkey: "Software\Classes\QuantAnalyst.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\QuantAnalyst.exe"" ""%1"""
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\QuantAnalyst.exe"

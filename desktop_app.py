@@ -54,13 +54,15 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def start_server(port: int):
+def start_server(port: int, startup_project: str | None = None):
     from waitress import serve
 
     sys.path.insert(0, str(root()))
     from quantanalyst.server import create_app
 
     app = create_app()
+    if startup_project:
+        app.config["QA_STATE"].startup_project = startup_project
     t = threading.Thread(target=serve, name="web-server", daemon=True,
                          kwargs=dict(app=app, host="127.0.0.1", port=port, threads=6,
                                      max_request_body_size=4 * 1024 ** 3, channel_timeout=600,
@@ -84,36 +86,52 @@ def wait_until_ready(url: str, timeout: float = 30) -> bool:
 class JsApi:
     """Called from the page as window.pywebview.api.<name>(…)."""
 
-    def open_file(self):
-        """Windows "Open" box for a data file. Returns the chosen path, or "" if cancelled."""
+    def open_file(self, kind="data"):
+        """Windows "Open" box for a data or project file. Returns the chosen path, or "" if cancelled."""
         import webview
 
         from quantanalyst.data import EXTENSIONS
 
         pattern = ";".join(f"*{e}" for e in EXTENSIONS)
+        types = {
+            "data": (f"Data files ({pattern})", "QuantAnalyst project (*.qap)", "All files (*.*)"),
+            "project": ("QuantAnalyst project (*.qap)", "All files (*.*)"),
+        }.get(kind) or ("All files (*.*)",)
         dialog = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
         result = webview.windows[0].create_file_dialog(
             dialog, directory=str(Path.home() / "Documents"), allow_multiple=False,
-            file_types=(f"Data files ({pattern})", "All files (*.*)"))
+            file_types=types)
         if not result:
             return ""
         return result if isinstance(result, str) else result[0]
 
-    def save_path(self, suggested_name):
-        """Windows "Save As" box for an Excel file. Returns the chosen path, or "" if cancelled."""
+    def save_path(self, suggested_name, kind="xlsx"):
+        """Windows "Save As" box for an Excel workbook or a project. Returns the path, or ""."""
         import webview
 
+        ext, label = (".qap", "QuantAnalyst project (*.qap)") if kind == "qap" else \
+            (".xlsx", "Excel workbook (*.xlsx)")
         dialog = getattr(getattr(webview, "FileDialog", None), "SAVE", None) or webview.SAVE_DIALOG
         result = webview.windows[0].create_file_dialog(
             dialog, directory=str(Path.home() / "Documents"),
-            save_filename=suggested_name or "QuantAnalyst tables.xlsx",
-            file_types=("Excel workbook (*.xlsx)",))
+            save_filename=suggested_name or f"QuantAnalyst{ext}", file_types=(label,))
         if not result:
             return ""
         path = result if isinstance(result, str) else result[0]
-        if not path.lower().endswith(".xlsx"):
-            path += ".xlsx"
+        if not path.lower().endswith(ext):
+            path += ext
         return path
+
+    def set_title(self, text):
+        """Show the open file in the window's title bar."""
+        import webview
+
+        if webview.windows:
+            w = webview.windows[0]
+            if isinstance(getattr(type(w), "title", None), property):
+                w.title = text or APP_NAME
+            else:
+                w.set_title(text or APP_NAME)
 
     def open_url(self, url):
         """Open a GitHub page in the web browser, or the developer's email address in the mail app."""
@@ -160,6 +178,10 @@ def selftest() -> int:
         out = Path(tmp) / "check.xlsx"
         post("/api/export", {"tables": [t], "path": str(out)})
         assert out.stat().st_size > 1000
+        qap = Path(tmp) / "check.qap"
+        post("/api/project/save", {"path": str(qap), "ui": {"rows": ["satisfaction"]}})
+        back = json.loads(post("/api/project/read", {"path": str(qap)}))
+        assert back["project"]["ui"]["rows"] == ["satisfaction"] and back["dataset"]["n_rows"] > 0
         # file formats with labels
         import pandas as pd
         import pyreadstat
@@ -182,6 +204,7 @@ def main() -> int:
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--browser", action="store_true", help="use the web browser instead of a window")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("file", nargs="?", help="a .qap project to open (double-click in Explorer)")
     args = parser.parse_args()
     if args.selftest:
         try:
@@ -198,7 +221,8 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         logging.getLogger(__name__).exception("Could not clean old installers")
     port = args.port or free_port()
-    start_server(port)
+    project = args.file if args.file and args.file.lower().endswith(".qap") and Path(args.file).is_file() else None
+    start_server(port, project)
     url = f"http://127.0.0.1:{port}/"
     if not wait_until_ready(url + "api/ping"):
         logging.error("The analysis engine did not start")

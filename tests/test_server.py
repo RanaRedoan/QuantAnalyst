@@ -63,3 +63,38 @@ def test_update_check(monkeypatch):
     monkeypatch.setattr(updater, "_fetch_latest", lambda: {**release, "tag_name": "v0.0.1"})
     assert client().get("/api/update/check?force=1").json["update"] is False
     updater.forget()
+
+
+def test_project_save_and_reopen(tmp_path):
+    data = tmp_path / "survey.csv"
+    pd.DataFrame({"q_1": [1, 0, 1, 1], "q_2": [0, 1, 1, 0], "apps": ["1 2", "2", "1", "3 1"],
+                  "w": [1, 2, 1, 1], "age": [20, 30, 40, 50]}).to_csv(data, index=False)
+    c = client()
+    ds = c.post("/api/open", json={"path": str(data)}).json["dataset"]
+    assert ds["mr_sets"] == []  # nothing is grouped until the user asks
+    c.post("/api/mrset", json={"members": ["q_1", "q_2"], "title": "Q"})
+    split = c.post("/api/mrset", json={"source": "apps"}).json
+    assert split["name"] == "$apps"
+    c.post("/api/weight", json={"name": "w"})
+    c.post("/api/variable/age/kind", json={"kind": "categorical"})
+    qap = tmp_path / "work.qap"
+    ui = {"rows": ["$apps"], "cols": [], "export": {"0": {"reading": False}}}
+    assert c.post("/api/project/save", json={"path": str(qap), "ui": ui}).json["saved"]
+
+    c2 = client()
+    back = c2.post("/api/project/read", json={"path": str(qap)}).json
+    assert back["project"]["ui"] == ui and back["warnings"] == []
+    info = back["dataset"]
+    assert info["weight"] == "w" and len(info["mr_sets"]) == 2
+    assert next(v for v in info["variables"] if v["name"] == "age")["kind"] == "categorical"
+    t = c2.post("/api/tables", json={"rows": ["$apps"]}).json["tables"][0]
+    assert t["kind"] == "mr" and t["chart"]
+
+    # data moved away: the window asks for it, then applies the project to what the user opens
+    moved = tmp_path / "moved.csv"
+    data.rename(moved)
+    lost = client().post("/api/project/read", json={"path": str(qap)}).json
+    assert lost["missing_data"] == "survey.csv"
+    c3 = client()
+    c3.post("/api/open", json={"path": str(moved)})
+    assert c3.post("/api/project/apply", json={"project": lost["project"]}).json["dataset"]["weight"] == "w"

@@ -16,7 +16,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from . import interpret, stats
+from . import charts, interpret, stats
 from .data import Dataset, DataError
 
 MAX_COLUMNS = 400  # nested columns multiply quickly; stop before a table becomes unreadable
@@ -35,15 +35,33 @@ def build(ds: Dataset, rows: list[str], cols: list[str] | None = None, nested: b
     if mr_cols:
         raise DataError(f"“{ds.title_of(mr_cols[0])}” is a multiple-response question. "
                         "Put it in Rows; columns need single-answer questions.")
+    shown_cols = [ds.view_name(c) for c in cols]  # grouped variables use their ranges
     out = []
     for r in rows:
         try:
             if ds.is_mr(r):
-                out.append(mr_table(ds, r, cols, nested))
+                out.append(mr_table(ds, r, shown_cols, nested))
             else:
-                out.append(table(ds, r, [c for c in cols if c != r], nested, show_missing))
+                rr = ds.view_name(r)
+                t = table(ds, rr, [sc for c, sc in zip(cols, shown_cols) if c != r], nested, show_missing)
+                if rr != r:  # a grouped variable: the table is about the variable itself
+                    t["row_var"], t["grouped"] = r, True
+                    t["subtitle"] = (t["subtitle"] + ", grouped").replace("Frequency table, grouped", "Grouped into ranges")
+                    outside = ds.outside_groups(r)
+                    if outside:
+                        t["notes"].insert(0, f"{outside:,} answer{'s' if outside != 1 else ''} outside the ranges "
+                                             "not counted.")
+                out.append(t)
+            for c, sc in zip(cols, shown_cols):
+                if c != sc:
+                    out[-1]["notes"].append(f"{ds.var(c).title} is grouped into ranges.")
         except DataError as e:
             out.append(error_card(ds, r, str(e)))
+            continue
+        try:
+            out[-1]["chart"] = charts.recommend(out[-1], ds)
+        except Exception:  # noqa: BLE001 — a chart is a bonus; never lose the table over it
+            out[-1]["chart"] = None
     return out
 
 
@@ -311,28 +329,28 @@ def mr_table(ds: Dataset, name: str, cols: list[str], nested: bool) -> dict:
 def _subtitle(ds, row, cols, nested):
     if not cols:
         return "Frequency table"
-    joiner = " within " if nested else ", "
-    names = [ds.var(c).title for c in cols]
-    if nested:
-        names = list(reversed(names))
-    return "By " + joiner.join(names)
+    # same order as the Columns box, outermost first (the header shows them top to bottom)
+    joiner = " › " if nested else ", "
+    return "By " + joiner.join(ds.var(c).title for c in cols)
 
 
 # ---- numeric summaries -------------------------------------------------------------------
 STATS = [("N", "n"), ("Mean", "mean"), ("Std. deviation", "sd"), ("Median", "median"),
-         ("Minimum", "min"), ("Maximum", "max")]
+         ("Mode", "mode"), ("Minimum", "min"), ("Maximum", "max")]
 
 
 def describe(x: np.ndarray, w: np.ndarray) -> dict:
     ok = ~np.isnan(x) & (w > 0)
     x, w = x[ok], w[ok]
     if not len(x):
-        return {"n": 0, "mean": None, "sd": None, "median": None, "min": None, "max": None}
+        return {"n": 0, "mean": None, "sd": None, "median": None, "mode": None, "min": None, "max": None}
     total = w.sum()
     mean = float(np.average(x, weights=w))
     sd = math.sqrt(float(np.sum(w * (x - mean) ** 2) / (total - 1))) if total > 1 else None
+    values, inverse = np.unique(x, return_inverse=True)
+    mode = float(values[np.argmax(np.bincount(inverse, weights=w))])  # most common value (smallest on ties)
     return {"n": _num(total), "mean": mean, "sd": sd, "median": weighted_quantile(x, w, 0.5),
-            "min": float(x.min()), "max": float(x.max())}
+            "mode": mode, "min": float(x.min()), "max": float(x.max())}
 
 
 def weighted_quantile(x: np.ndarray, w: np.ndarray, q: float) -> float:
