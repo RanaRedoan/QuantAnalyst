@@ -376,3 +376,29 @@ def test_empty_text_answers_are_missing_not_a_chosen_option():
     assert int(ds.selected("b2_oth").sum()) == 1
     empty = Dataset(pd.DataFrame({"x_oth": pd.Series([""] * 5, dtype="str")}), "t")
     assert empty.var("x_oth").counted is None
+
+
+def test_excel_chart_is_about_as_tall_as_its_table_and_never_hides_the_reading(sample, tmp_path):
+    import zipfile
+
+    import openpyxl
+
+    from quantanalyst.export import ROW_CM, chart_size
+
+    # a small table gets a small chart (a little taller than the table at most), not a fixed big one
+    w, h = chart_size("donut", ["Male", "Female", "Other"], [{"name": "%", "values": [1, 2, 3]}], fit_rows=6)
+    assert h <= 6 * ROW_CM + 2 and w < 11
+    _, tall = chart_size("bar", [f"c{i}" for i in range(20)], [{"name": "%", "values": [1] * 20}], fit_rows=23)
+    assert abs(tall - 23 * ROW_CM) < 2.5
+    t = dict(tables.build(sample, ["sex"])[0], export_chart=True)
+    path = tmp_path / "c.xlsx"
+    export.write(str(path), [t])
+    ws = openpyxl.load_workbook(path).worksheets[1]
+    reading = [c for c in ws["B"] if str(c.value or "").startswith("• ")]
+    assert reading and all(c.coordinate in ws.merged_cells for c in reading)  # wraps within the table's width
+    with zipfile.ZipFile(path) as z:
+        xml = z.read("xl/charts/chart1.xml").decode()
+        drawing = z.read("xl/drawings/drawing1.xml").decode()
+    assert 'sourceLinked="0"' in xml and "<dLbl>" in xml        # labels keep their own 0.0% format
+    assert "showLeaderLines" not in xml.split("<dLbls>")[1].split("</dLbl>")[0]  # not valid on one label
+    assert "<xdr:row>3</xdr:row>" in drawing or "<row>3</row>" in drawing  # level with the table header (row 4)

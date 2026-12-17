@@ -1,6 +1,7 @@
 """Writing tables, test results and their readings to a formatted Excel workbook."""
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 
@@ -233,42 +234,61 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     if t["rows"] and t["rows"][-1]["type"] != "total":
         for c in range(1, last_col + 1):
             ws.cell(row - 1, c).border = Border(bottom=STRONG)
+    table_rows = row - first_header_row
 
-    # notes, reading, tests
+    # notes, reading, tests. With a chart beside the table they wrap within the table's width,
+    # so the chart never hides the end of a sentence.
+    beside = bool(t.get("chart") and t.get("export_chart", True))
+    span = last_col if beside else 0
     for note in t.get("notes", []):
-        ws.cell(row, 1, note).font = Font(color=MUTED, italic=True, size=9)
+        _text(ws, row, note, Font(color=MUTED, italic=True, size=9), span)
         row += 1
-    row = _reading_and_tests(ws, t, row)
-    if t.get("chart") and t.get("export_chart", True):
+    row = _reading_and_tests(ws, t, row, span)
+    if beside:
         try:
-            # one row below the title, so a long title is never covered by the chart
-            row = max(row, add_chart(ws, t["chart"], start_row + 2, last_col + 2, t.get("chart_type")))
+            # level with the table's header, about as tall as the table
+            row = max(row, add_chart(ws, t["chart"], first_header_row, last_col + 2, t.get("chart_type"),
+                                     fit_rows=table_rows))
         except Exception:  # noqa: BLE001 — never lose the tables over a chart
             pass
     return row - 1
 
 
-def _reading_and_tests(ws, t: dict, row: int) -> int:
+def _reading_and_tests(ws, t: dict, row: int, span: int = 0) -> int:
     if t.get("interpretation") and t.get("export_reading", True):
         row += 1
         ws.cell(row, 1, "What this shows").font = Font(bold=True, color=ACCENT)
         row += 1
         for s in t["interpretation"]:
-            ws.cell(row, 1, f"• {s}").font = Font(color=INK)
+            _text(ws, row, f"• {s}", Font(color=INK), span)
             row += 1
     for res in (t.get("test_results", []) or []) if t.get("export_tests", True) else []:
         row += 1
-        ws.cell(row, 1, res.get("name", "Test")).font = Font(bold=True, color=ACCENT)
+        _text(ws, row, res.get("name", "Test"), Font(bold=True, color=ACCENT), span)
         row += 1
-        ws.cell(row, 1, test_line(res)).font = Font(color=MUTED)
+        _text(ws, row, test_line(res), Font(color=MUTED), span)
         row += 1
         for s in res.get("interpretation", []):
-            ws.cell(row, 1, f"• {s}").font = Font(color=INK)
+            _text(ws, row, f"• {s}", Font(color=INK), span)
             row += 1
         for w in res.get("warnings", []):
-            ws.cell(row, 1, f"Note: {w}").font = Font(color="B45309", italic=True, size=9)
+            _text(ws, row, f"Note: {w}", Font(color="B45309", italic=True, size=9), span)
             row += 1
     return row
+
+
+def _text(ws, row: int, text: str, font: Font, span: int = 0):
+    """A line of text under a table. With span, it wraps within the table's first `span` columns
+    (the row is made tall enough once the column widths are known, in _fit_columns)."""
+    c = ws.cell(row, 1, text)
+    c.font = font
+    if span > 1:
+        ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=span)
+        c.alignment = Alignment(wrap_text=True, vertical="top")
+        sheet = getattr(ws, "_ws", ws)
+        if not hasattr(sheet, "_qa_wrap"):
+            sheet._qa_wrap = []  # type: ignore[attr-defined]
+        sheet._qa_wrap.append((row, c.column, c.column + span - 1, text, font.sz or 11))
 
 
 PALETTE = ["257DE0", "F47230", "00B894", "F2A600", "EE7FAC", "008A17", "6A4CE2", "EC4647"]
@@ -288,7 +308,7 @@ def _title(text: str):
     from openpyxl.drawing.text import (CharacterProperties, Font as DFont, Paragraph, ParagraphProperties,
                                        RegularTextRun)
 
-    cp = CharacterProperties(sz=1200, b=True, solidFill=INK, latin=DFont(typeface="Calibri"))
+    cp = CharacterProperties(sz=1100, b=True, solidFill=INK, latin=DFont(typeface="Calibri"))
     para = Paragraph(pPr=ParagraphProperties(defRPr=cp), r=[RegularTextRun(rPr=cp, t=text)])
     return Title(tx=Text(rich=RichText(p=[para])), overlay=False)
 
@@ -301,24 +321,101 @@ def _line(color: str | None = None, width_pt: float = 0.75):
     return GraphicalProperties(ln=ln)
 
 
-def add_chart(ws, spec: dict, top: int, left: int, kind: str | None = None) -> int:
+ROW_CM = 0.53  # an Excel row at the default height
+
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, v))
+
+
+def chart_size(kind: str, cats: list, series: list, fit_rows: int | None = None) -> tuple[float, float]:
+    """Width and height (cm) of an Excel chart: about as tall as the table beside it (a little taller is
+    fine, so small tables still get a readable chart), and only as wide as its content needs."""
+    n, k = len(cats), len(series)
+    longest = min(40, max([len(str(c)) for c in cats] + [6]))
+    table = fit_rows * ROW_CM if fit_rows else None
+    if kind in ("pie", "donut"):
+        h = _clamp((table or 4.2) + 1.6, 5.0, 7.5)
+        legend = _clamp(1.3 + 0.2 * min(longest, 32), 3.0, 7.5)
+        return round(h - 0.6 + legend, 1), round(h, 1)  # the ring under the title, the legend right beside it
+    if kind in ("column", "stacked_col", "line", "hist"):
+        h = _clamp((table or 5.0) + 1.4, 5.5, 8.5)
+        per = _clamp(0.12 * longest, 1.25, 2.4)  # room for the category names under each column
+        if kind == "column" and k > 1:
+            per = max(per, 0.75 * k + 0.5)
+        w = _clamp(2.2 + n * per, 9.0, 16.0) if kind != "hist" else 14.0
+        return round(w, 1), round(h, 1)
+    # horizontal bars: one band per bar, plus the legend when there are several series
+    w = _clamp(8.5 + 0.13 * longest, 11.0, 16.0)
+    bars = n * (k if kind == "bar" and k > 1 else 1)
+    legend_lines = 0 if k == 1 else math.ceil(sum(len(str(sr["name"])) + 4 for sr in series) * 0.19 / (w - 1))
+    natural = 1.6 + bars * 0.55 + legend_lines * 0.45
+    return round(w, 1), round(_clamp(max(natural, (table or 0) + 0.6), 5.0, 16.0), 1)
+
+
+def _label_ink(fill: str) -> str:
+    """White or dark text on a coloured mark, whichever reads better."""
+    def lum(h):
+        def ch(c):
+            c = int(h[c:c + 2], 16) / 255
+            return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+        return 0.2126 * ch(0) + 0.7152 * ch(2) + 0.0722 * ch(4)
+    on_white = 1.05 / (lum(fill) + 0.05)
+    on_dark = (lum(fill) + 0.05) / (lum(INK) + 0.05)
+    return "FFFFFF" if on_white > on_dark else INK
+
+
+def _label_classes():
+    """openpyxl writes a data label's number format without sourceLinked="0", so Excel ignores it and shows
+    the cells' format instead (65.2 rather than 65.2%). These two write the flag."""
+    global _LABELS
+    if _LABELS is None:
+        from openpyxl.chart.data_source import NumFmt
+        from openpyxl.chart.label import DataLabel, DataLabelList
+        from openpyxl.descriptors import Typed
+
+        class Labels(DataLabelList):
+            tagname = "dLbls"
+            numFmt = Typed(expected_type=NumFmt, allow_none=True)
+            __elements__ = DataLabelList.__elements__
+            __nested__ = tuple(x for x in DataLabelList.__nested__ if x != "numFmt")
+            __attrs__ = ()
+
+        class Label(DataLabel):
+            tagname = "dLbl"
+            numFmt = Typed(expected_type=NumFmt, allow_none=True)
+            __elements__ = DataLabel.__elements__
+            __nested__ = tuple(x for x in DataLabel.__nested__ if x != "numFmt")
+            __attrs__ = ()
+
+        _LABELS = (Labels, Label, NumFmt)
+    return _LABELS
+
+
+_LABELS = None
+
+
+def add_chart(ws, spec: dict, top: int, left: int, kind: str | None = None, fit_rows: int | None = None) -> int:
     """A native, editable Excel chart next to the table. It is drawn from a small "Chart data" block
     beside it, so changing those numbers, colours or the chart type in Excel works as usual.
-    No border, the house palette, values on the marks. Returns the first row below the chart."""
+    No border, the house palette, values on the marks, about the table's height (fit_rows).
+    Returns the first row below the chart."""
     from openpyxl.chart import BarChart, DoughnutChart, LineChart, PieChart, Reference
-    from openpyxl.chart.label import DataLabelList
     from openpyxl.chart.marker import DataPoint, Marker
 
     from .charts import view
 
+    Labels, Label, NumFmt = _label_classes()
     spec = view(spec, kind)
     kind = spec["type"]
     cats, series = spec["categories"], spec["series"]
     pct = spec.get("unit") == "%"
     many = len(series) > 1
+    width, height = chart_size(kind, cats, series, fit_rows)
+    value_fmt = '0.0"%"' if pct else "#,##0.0"
 
-    # the numbers the chart reads (editable)
-    data_col = left + 11
+    # the numbers the chart reads (editable), one empty column to the right of the chart
+    data_col = left + max(5, int(width / 1.75) + 1)
     ws.cell(top, data_col, "Chart data").font = Font(bold=True, color=MUTED, size=9)
     ws.cell(top + 1, data_col, spec.get("measure", "")).font = Font(color=MUTED, size=9)
     for k, sr in enumerate(series, start=1):
@@ -328,26 +425,27 @@ def add_chart(ws, spec: dict, top: int, left: int, kind: str | None = None) -> i
         for k, sr in enumerate(series, start=1):
             v = sr["values"][i - 2]
             c = ws.cell(top + i, data_col + k, None if v is None else round(float(v), 4))
-            c.number_format = "0.0" if pct else "#,##0.00"
+            c.number_format = value_fmt if pct else "#,##0.00"
             c.font = Font(color=MUTED, size=9)
     sheet, dx = getattr(ws, "_ws", ws), getattr(ws, "_dx", 0)  # references use real columns
     data = Reference(sheet, min_col=data_col + 1 + dx, max_col=data_col + len(series) + dx, min_row=top + 1,
                      max_row=top + 1 + len(cats))
     labels = Reference(sheet, min_col=data_col + dx, min_row=top + 2, max_row=top + 1 + len(cats))
-    value_fmt = '0.0"%"' if pct else "#,##0.0"
 
-    def data_labels(position: str | None = None, percent_of_whole: bool = False):
-        dl = DataLabelList()
+    def data_labels(position: str | None = None, ink: str = "374151", bold: bool = False, hide_zero=False,
+                    cls=None, **kw):
+        dl = (cls or Labels)(**kw)
         dl.showVal, dl.showSerName, dl.showCatName, dl.showLegendKey = True, False, False, False
-        dl.showPercent, dl.showLeaderLines, dl.showBubbleSize = False, False, False
-        dl.numFmt = value_fmt
+        dl.showPercent, dl.showBubbleSize = False, False
+        dl.showLeaderLines = None if cls is Label else False  # a single label (dLbl) has no leader-lines flag
+        dl.numFmt = NumFmt(formatCode=value_fmt + (";;;" if hide_zero else ""), sourceLinked=False)
         if position:
             dl.dLblPos = position
-        dl.txPr = _rich(9, "374151")
+        dl.txPr = _rich(9, ink, bold=bold)
         return dl
 
     if kind in ("pie", "donut"):
-        ch = DoughnutChart(holeSize=58) if kind == "donut" else PieChart()
+        ch = DoughnutChart(holeSize=56) if kind == "donut" else PieChart()
         ch.add_data(data, titles_from_data=True)
         ch.set_categories(labels)
         sr = ch.series[0]
@@ -357,9 +455,11 @@ def add_chart(ws, spec: dict, top: int, left: int, kind: str | None = None) -> i
             pt.graphicalProperties.line.solidFill = "FFFFFF"
             pt.graphicalProperties.line.width = 19050
             sr.dPt.append(pt)
-        sr.dLbls = data_labels("bestFit" if kind == "pie" else None)
+        # values on the slices, in white or dark ink, whichever reads better on that colour; none on empty slices
+        sr.dLbls = data_labels("bestFit" if kind == "pie" else None, hide_zero=True)
+        sr.dLbls.dLbl = [data_labels("bestFit" if kind == "pie" else None, _label_ink(PALETTE[i % len(PALETTE)]),
+                                     bold=True, hide_zero=True, cls=Label, idx=i) for i in range(len(cats))]
         ch.legend.position = "r"
-        width, height = 14, 8
     elif kind == "line":
         ch = LineChart()
         ch.add_data(data, titles_from_data=True)
@@ -374,12 +474,12 @@ def add_chart(ws, spec: dict, top: int, left: int, kind: str | None = None) -> i
             sr.marker.graphicalProperties.solidFill = color
         if not many and len(cats) <= 12:
             ch.dataLabels = data_labels("t")
-        width, height = 16, 8
     else:
         ch = BarChart()
         horizontal = kind in ("bar", "stacked")
+        stacked = kind in ("stacked", "stacked_col")
         ch.type = "bar" if horizontal else "col"
-        if kind in ("stacked", "stacked_col"):
+        if stacked:
             ch.grouping, ch.overlap = "percentStacked", 100
             ch.gapWidth = 55
         else:
@@ -392,19 +492,15 @@ def add_chart(ws, spec: dict, top: int, left: int, kind: str | None = None) -> i
         for k, sr in enumerate(ch.series):
             color = PALETTE[k % len(PALETTE)]
             sr.graphicalProperties.solidFill = color
-            sr.graphicalProperties.line.solidFill = "FFFFFF" if kind in ("stacked", "stacked_col") else color
+            sr.graphicalProperties.line.solidFill = "FFFFFF" if stacked else color
         if not many and len(cats) <= 24:
             ch.dataLabels = data_labels("outEnd")
-        elif kind in ("stacked", "stacked_col") and len(cats) <= 8 and len(series) <= 5:
-            ch.dataLabels = data_labels("ctr")
-            ch.dataLabels.txPr = _rich(8, "FFFFFF", bold=True)
-            ch.dataLabels.numFmt = '0.0"%";;;'  # no label on empty (0%) segments
+        elif stacked and len(cats) <= 8 and len(series) <= 5:
+            for k, sr in enumerate(ch.series):  # inside each segment, in ink that reads on its colour
+                sr.dLbls = data_labels("ctr", _label_ink(PALETTE[k % len(PALETTE)]), bold=True, hide_zero=True)
         if horizontal:
             ch.x_axis.scaling.orientation = "maxMin"  # first category on top, like the table
             ch.y_axis.crosses = "max"                 # and the value axis along the bottom
-        n_bars = len(cats) * (len(series) if many and kind == "bar" else 1)
-        width = 16
-        height = max(6.5, min(16, 1.8 + n_bars * 0.62)) if horizontal else 8
 
     ch.title = _title(spec.get("title", ""))
     ch.style = 2
@@ -435,7 +531,7 @@ def add_chart(ws, spec: dict, top: int, left: int, kind: str | None = None) -> i
             ch.legend = None
     ch.width, ch.height = width, height
     ws.add_chart(ch, ws.cell(top, left).coordinate)
-    return top + int(height / 0.53) + 2
+    return top + math.ceil(height / ROW_CM) + 1
 
 
 def test_line(res: dict) -> str:
@@ -495,6 +591,36 @@ def _fit_columns(ws):
     for col, w in widths.items():
         ws.column_dimensions[get_column_letter(col)].width = max(10, w + 2) if col > 2 else max(18, w + 2)
     ws.column_dimensions["A"].width = 3  # the empty margin
+    _wrapped_heights(ws)
+
+
+_CHAR_PX = {}  # Calibri 11 widths in pixels, by character (others are about 7)
+for _px, _chars in ((3.3, "il' |"), (4, "fjI(),-.:;[]`’·"), (5, "rtJ!{}²"), (6, 'csxzL"/\\“”'),
+                    (8, "bdhnopquABCKPRVX"), (9, "DGHNU"), (10, "wOQ%&"), (12.5, "mMW@")):
+    _CHAR_PX.update(dict.fromkeys(_chars, _px))
+
+
+def _lines(text: str, width_px: float, size: float = 11) -> int:
+    """How many lines Excel needs for `text` wrapped in a cell `width_px` wide (Calibri)."""
+    scale = size / 11
+    space = 3.3 * scale
+    lines, used = 1, 0.0
+    for word in str(text).split(" "):
+        w = sum(_CHAR_PX.get(ch, 7) for ch in word) * scale
+        if used and used + space + w > width_px:
+            lines, used = lines + 1, w
+        else:
+            used += (space if used else 0) + w
+    return lines
+
+
+def _wrapped_heights(ws):
+    """Excel doesn't grow a row for wrapped text in merged cells, so give each such row the lines it needs."""
+    for row, c1, c2, text, size in getattr(ws, "_qa_wrap", []):
+        px = sum((ws.column_dimensions[get_column_letter(col)].width or 8.43) * 7 + 5 for col in range(c1, c2 + 1))
+        lines = _lines(text, px * 0.95 - 6, size)  # a little slack: a spare line beats a cut-off sentence
+        if lines > 1:
+            ws.row_dimensions[row].height = round(lines * size * 1.36 + 1, 1)
 
 
 def _sheet_name(text: str, used: set) -> str:

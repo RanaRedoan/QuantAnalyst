@@ -428,9 +428,10 @@ function wireGlobal() {
     if (!m) { tip.hidden = true; return; }
     tip.innerHTML = m.dataset.tip;
     tip.hidden = false;
-    const w = tip.offsetWidth;
-    tip.style.left = Math.min(window.innerWidth - w - 8, e.clientX + 12) + "px";
-    tip.style.top = e.clientY + 14 + "px";
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    // above the pointer and to its left: legends and value labels sit to the right of the marks
+    tip.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, e.clientX - w + 10)) + "px";
+    tip.style.top = (e.clientY - h - 12 > 8 ? e.clientY - h - 12 : e.clientY + 18) + "px";
   });
 }
 
@@ -1456,7 +1457,7 @@ function cardHTML(t, i) {
     const opts = t.chart.options || [t.chart.type];
     const picker = opts.length > 1 ? `<select class="select chart-type" data-chart-type="${i}" title="Chart type (the Excel export uses the same)">
         ${opts.map((o) => `<option value="${o}" ${o === spec.type ? "selected" : ""}>${CHART_NAMES[o] || o}${o === t.chart.type ? " (suggested)" : ""}</option>`).join("")}</select>` : "";
-    chart = `<div class="chart-box"><h5>Chart <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(spec.measure || "")}</span>${picker}</h5>${chartHTML(spec)}</div>`;
+    chart = `<div class="chart-box" data-ci="${i}"><h5>Chart <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(spec.measure || "")}</span>${picker}</h5>${chartHTML(spec)}</div>`;
   }
   const v = t.kind !== "mr" ? varByName(t.row_var) : null;
   const viewSwitch = v && numberLike(v) ? `<span class="segmented view-switch" title="How to show this numeric variable">
@@ -1564,10 +1565,13 @@ function chartView(spec, kind) {
   return out;
 }
 
-function chartHTML(spec) {
+// fit: the height (px) the drawing may use, so the chart is about as tall as the table beside it
+function chartHTML(spec, fit = 0) {
   const C = colors();
-  const fs = 10.5, charW = fs * 0.56;
-  const W = 460;
+  const fs = Math.max(10.5, (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--fs")) || 12) - 1);
+  const charW = fs * 0.56;
+  let W = 460;
+  const wrap = (html) => `<div class="chart-draw" style="width:${W}px">${html}</div>`;
   const unit = spec.unit;
   const series = spec.series, cats = spec.categories;
   const legend = series.length > 1 ? `<div class="legend">${series.map((s, k) => `<span><i style="background:${C[k % C.length]}"></i>${esc(s.name)}</span>`).join("")}</div>` : "";
@@ -1577,7 +1581,10 @@ function chartHTML(spec) {
 
   if (spec.type === "pie" || spec.type === "donut") {
     const vals = series[0].values.map((v) => Math.max(0, v || 0)), sum = vals.reduce((a, b) => a + b, 0) || 1;
-    const R = 78, cx = R + 6, cy = R + 6, r0 = spec.type === "donut" ? R * 0.58 : 0, H = 2 * R + 12;
+    const step = Math.round(fs * 1.75);
+    const R = Math.round(Math.max(48, Math.min(84, fit ? (fit - 6) / 2 : 70)));
+    const H = Math.max(2 * R + 6, cats.length * step + 6);
+    const cx = R + 3, cy = H / 2, r0 = spec.type === "donut" ? R * 0.58 : 0;
     const pt = (a, r) => [cx + r * Math.sin(a), cy - r * Math.cos(a)];
     let a = 0, g = "";
     vals.forEach((v, i) => {
@@ -1590,32 +1597,40 @@ function chartHTML(spec) {
       g += `<path class="mark" data-tip="${esc(tipText(cats[i], "", v))}" d="${d}" fill="${C[i % C.length]}" stroke="var(--panel)" stroke-width="2"/>`;
       a = a1;
     });
-    // legend with values, beside the circle
-    const lx = 2 * R + 30, step = 18, ly = cy - ((cats.length - 1) * step) / 2;
-    cats.forEach((c, i) => {
+    // legend with values, right beside the circle; the chart is only as wide as that
+    const labs = cats.map((c) => clip(String(c), 30));
+    const lx = 2 * R + 24, ly = cy - ((cats.length - 1) * step) / 2;
+    const vx = lx + 16 + Math.max(...labs.map((c) => c.length)) * charW + 14 + 6 * charW;
+    W = Math.ceil(vx + 2);
+    labs.forEach((c, i) => {
       const y = ly + i * step;
-      g += `<rect x="${lx}" y="${y - 6}" width="10" height="10" rx="2" fill="${C[i % C.length]}"/>`
-        + `<text class="lab" x="${lx + 16}" y="${y + 3}">${esc(clip(c, 30))}</text>`
-        + `<text x="${W - 4}" y="${y + 3}" text-anchor="end">${fmtV(series[0].values[i], unit)}</text>`;
+      g += `<rect x="${lx}" y="${y - fs / 2 - 0.5}" width="10" height="10" rx="2" fill="${C[i % C.length]}"/>`
+        + `<text class="lab" x="${lx + 16}" y="${y + fs * 0.36}">${esc(c)}</text>`
+        + `<text x="${vx}" y="${y + fs * 0.36}" text-anchor="end">${fmtV(series[0].values[i], unit)}</text>`;
     });
-    return svg(Math.max(H, cats.length * step + 8), g) + note;
+    return wrap(svg(H, g) + note);
   }
 
   if (spec.type === "column" || spec.type === "stacked_col" || spec.type === "line") {
     const stacked = spec.type === "stacked_col", line = spec.type === "line", k = series.length, n = cats.length;
-    const H = 210, padL = 38, padR = 6, padT = 16, padB = 34, plotH = H - padT - padB;
+    const H = fit ? Math.round(Math.max(150, Math.min(250, fit))) : 210;
+    const padL = 38, padR = 6, padT = 16;
+    const every = Math.ceil(n / Math.max(1, Math.floor((W - padL) / 46)));
+    const bw = (W - padL - padR) / n, maxChars = Math.max(3, Math.floor((bw * every - 4) / charW));
+    const labLines = cats.map((c) => twoLines(String(c), maxChars));
+    const padB = labLines.some((l) => l.length > 1) ? 22 + 2 * fs : 20 + fs, plotH = H - padT - padB;
     const all = series.flatMap((s) => s.values).filter((v) => v !== null && v !== undefined);
     const max = stacked ? 100 : niceMax(Math.max(...all, 0));
-    const bw = (W - padL - padR) / n, y = (v) => padT + plotH * (1 - (v || 0) / max);
+    const y = (v) => padT + plotH * (1 - (v || 0) / max);
     let g = "";
     for (let q = 0; q <= 4; q++) {
       const yy = padT + plotH * (1 - q / 4);
       g += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${yy}" y2="${yy}"/><text x="${padL - 4}" y="${yy + 3.5}" text-anchor="end">${stacked ? (25 * q) + "%" : unit === "%" || max < 10 ? fmtV((max * q) / 4, unit).replace(".0%", "%") : nf0.format((max * q) / 4)}</text>`;
     }
-    const every = Math.ceil(n / Math.max(1, Math.floor((W - padL) / 46)));
-    const maxChars = Math.max(3, Math.floor((bw * every - 4) / charW));
     cats.forEach((c, i) => {
-      if (i % every === 0) g += `<text class="lab" x="${padL + i * bw + bw / 2}" y="${H - padB + 13}" text-anchor="middle">${esc(clip(String(c), maxChars))}</text>`;
+      if (i % every !== 0) return;
+      const x = padL + i * bw + bw / 2;
+      g += `<text class="lab" x="${x}" y="${H - padB + fs + 3}" text-anchor="middle">${labLines[i].map((l, j) => `<tspan x="${x}" dy="${j ? fs + 1 : 0}">${esc(l)}</tspan>`).join("")}</text>`;
     });
     const showVals = k === 1 && n <= 16;
     if (line) {
@@ -1648,11 +1663,11 @@ function chartHTML(spec) {
       });
     }
     g += `<line class="axis" x1="${padL}" x2="${W - padR}" y1="${padT + plotH}" y2="${padT + plotH}"/>`;
-    return svg(H, g) + legend + note;
+    return wrap(svg(H, g) + legend + note);
   }
 
   if (spec.type === "hist") {
-    const H = 170, padL = 34, padB = 30, padT = 8;
+    const H = fit ? Math.round(Math.max(130, Math.min(230, fit))) : 170, padL = 34, padB = 30, padT = 8;
     const vals = series[0].values, max = niceMax(Math.max(...vals));
     const bw = (W - padL - 6) / vals.length;
     let g = "";
@@ -1668,7 +1683,7 @@ function chartHTML(spec) {
     const step = Math.ceil(edges.length / 6);
     edges.forEach((e, i) => { if (i % step === 0 || i === edges.length - 1) g += `<text x="${padL + i * bw}" y="${H - padB + 13}" text-anchor="middle">${esc(e)}</text>`; });
     g += `<line class="axis" x1="${padL}" x2="${W - 4}" y1="${H - padB}" y2="${H - padB}"/>`;
-    return `<svg class="chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>${note}`;
+    return wrap(svg(H, g) + note);
   }
 
   if (spec.type === "stacked") {
@@ -1690,7 +1705,7 @@ function chartHTML(spec) {
         x += w;
       });
     });
-    return `<svg class="chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>${legend}${note}`;
+    return wrap(svg(H, g) + legend + note);
   }
 
   // horizontal bars: one series ("bar", "column") or several side by side ("grouped")
@@ -1716,7 +1731,30 @@ function chartHTML(spec) {
     });
   });
   g += `<line class="axis" x1="${x0}" x2="${x0}" y1="${padT}" y2="${H - 16}"/>`;
-  return `<svg class="chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>${legend}${note}`;
+  return wrap(svg(H, g) + legend + note);
+}
+
+// a label in at most two lines of n characters (the second clipped)
+function twoLines(text, n) {
+  if (text.length <= n) return [text];
+  const words = text.split(" ");
+  let first = "";
+  while (words.length && (first ? first.length + 1 : 0) + words[0].length <= n) first += (first ? " " : "") + words.shift();
+  if (!first) return [clip(text, n)];
+  return [first, clip(words.join(" "), n)];
+}
+
+// size each open chart to the table beside it (measured once the cards are on screen)
+function fitCharts(area) {
+  area.querySelectorAll(".card-body").forEach((body) => {
+    const box = body.querySelector(".chart-box[data-ci]"), tw = body.querySelector(".table-wrap");
+    if (!box || !tw) return;
+    const t = S.results[+box.dataset.ci];
+    if (!t || !t.chart) return;
+    const fit = tw.offsetHeight - box.querySelector("h5").offsetHeight - 4;
+    const draw = box.querySelector(".chart-draw");
+    if (draw) draw.outerHTML = chartHTML(chartView(t.chart, S.chartType[t.row_var]), fit);
+  });
 }
 
 // ---------------------------------------------------------------- tests
@@ -1786,6 +1824,8 @@ async function runAllTests() {
 }
 
 function wireCards(area) {
+  $("#tip").hidden = true; // the mark under the pointer may have just been redrawn
+  fitCharts(area);
   area.querySelectorAll("[data-flag]").forEach((c) => c.onchange = () => {
     const t = S.results[+c.dataset.cardI];
     flagsOf(t)[c.dataset.flag] = c.checked;
