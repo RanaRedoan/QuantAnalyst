@@ -84,7 +84,7 @@ class Dataset:
     def __init__(self, df: pd.DataFrame, name: str, path: str = "",
                  variable_labels: dict | None = None, value_labels: dict | None = None,
                  file_label: str = ""):
-        df = df.copy()
+        df = _numbers_as_numbers(df.copy())
         df.columns = _unique_names([str(c) for c in df.columns])
         df = df.reset_index(drop=True)
         self.df = df
@@ -524,6 +524,20 @@ def _tidy_frame(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ---- describing variables ----------------------------------------------------------------
+def _numbers_as_numbers(df: pd.DataFrame) -> pd.DataFrame:
+    """Stata/SPSS readers give whole-number variables with missing answers (byte, int …) as Python
+    objects: 36, 46, nan. Store those as numbers, or they look like text and get no summary."""
+    for col in df.columns:
+        s = df[col]
+        if s.dtype != object:
+            continue
+        vals = s.dropna()
+        if len(vals) and all(isinstance(x, (int, float, np.integer, np.floating))
+                             and not isinstance(x, (bool, np.bool_)) for x in vals):
+            df[col] = pd.to_numeric(s, errors="coerce")
+    return df
+
+
 def is_numeric(s: pd.Series) -> bool:
     return pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s)
 

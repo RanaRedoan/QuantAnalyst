@@ -1398,8 +1398,17 @@ function cardHTML(t, i) {
       <button data-view-var="${esc(v.name)}" data-mode="table" class="${v.view === "table" ? "on" : ""}" title="One row for each value">Full table</button>
       <button data-view-var="${esc(v.name)}" data-mode="summary" class="${v.view === "summary" ? "on" : ""}" title="N, mean, SD, median, mode, min, max">Summary</button>
       <button data-view-var="${esc(v.name)}" data-mode="groups" class="${v.view === "groups" ? "on" : ""}" title="Your own ranges, e.g. 1 to 4 members">Ranges…</button></span>` : "";
+  // numbers in Columns get the same choice: one column per value, their average per row, or ranges
+  const colVars = t.kind === "error" ? [] : S.cols.filter((c) => c !== t.row_var).map(varByName).filter((c) => c && numberLike(c));
+  const colSwitches = colVars.length ? `<div class="col-views">${colVars.map((c) => `
+      <span class="cv-name">Columns: <b>${esc(c.title)}</b></span>
+      <span class="segmented view-switch" title="How to use this number in the columns">
+        <button data-view-var="${esc(c.name)}" data-mode="table" class="${c.view === "table" ? "on" : ""}" title="One column for each value">Full table</button>
+        <button data-view-var="${esc(c.name)}" data-mode="summary" class="${c.view === "summary" ? "on" : ""}" title="Its average, median, SD … for each row">Summary</button>
+        <button data-view-var="${esc(c.name)}" data-mode="groups" class="${c.view === "groups" ? "on" : ""}" title="One column for each of your ranges, e.g. 20 to 29 years">Ranges…</button></span>`).join("")}</div>` : "";
   return `<article class="card ${f.table ? "" : "excluded"}" data-card="${i}">
     <div class="card-head"><div><span class="num">${i + 1}</span><h3>${esc(t.title)}</h3><span class="sub">${esc(t.subtitle)}</span></div>${viewSwitch}${tools}</div>
+    ${colSwitches}
     <div class="card-body"><div class="table-wrap">${tableHTML(t)}</div>${chart}</div>
     ${t.notes && t.notes.length ? `<div class="notes">${t.notes.map(esc).join(" ")}</div>` : ""}
     ${t.interpretation && t.interpretation.length ? `<div class="reading"><div class="sec-title">What this shows ${incBox(i, "reading", f.reading, "Put this explanation in the Excel file")}</div><ul>${t.interpretation.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>` : ""}
