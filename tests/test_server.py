@@ -98,3 +98,59 @@ def test_project_save_and_reopen(tmp_path):
     c3 = client()
     c3.post("/api/open", json={"path": str(moved)})
     assert c3.post("/api/project/apply", json={"project": lost["project"]}).json["dataset"]["weight"] == "w"
+
+
+def _survey_frame():
+    n = 40
+    return pd.DataFrame({
+        "id": [str(1000 + i) for i in range(n)],                      # codes stored as text
+        "phone": [f"017{i:08d}" for i in range(n)],
+        "c12": ["1 3" if i % 7 == 0 else str(i % 4 + 1) for i in range(n)],  # mostly single codes
+        "sex": [i % 2 + 1 for i in range(n)],
+        "hh_size": [i % 9 + 1 for i in range(n)],
+        "income": [1000.5 * (i % 13) for i in range(n)],
+        "flag": [float(i % 2) for i in range(n)],
+    })
+
+
+def _check_every_variable(c, ds):
+    tables = []
+    for v in ds["variables"]:
+        assert c.get(f"/api/variable/{v['name']}").status_code == 200, v["name"]
+        r = c.post("/api/tables", json={"rows": [v["name"]]})
+        assert r.status_code == 200, (v["name"], r.json)
+        tables += r.json["tables"]
+    r = c.post("/api/tables", json={"rows": ["c12", "hh_size"], "cols": ["sex"]})
+    assert r.status_code == 200, r.json
+    tables += r.json["tables"]
+    x = c.post("/api/export", json={"tables": tables})
+    assert x.status_code == 200 and x.data[:2] == b"PK", x.data[:200]
+
+
+def test_stata_and_spss_files_open_and_export(tmp_path):
+    import pyreadstat
+
+    df = _survey_frame()
+    labels = {"id": "Respondent ID", "phone": "Mobile number", "c12": "Where do you get news?",
+              "sex": "Sex", "hh_size": "Household members", "income": "Monthly income", "flag": "Has a phone"}
+    vlabels = {"sex": {1: "Male", 2: "Female"}, "flag": {0: "No", 1: "Yes"}}
+    for ext, write in (("dta", pyreadstat.write_dta), ("sav", pyreadstat.write_sav)):
+        path = tmp_path / f"survey.{ext}"
+        write(df, str(path), column_labels=[labels[c] for c in df.columns], variable_value_labels=vlabels)
+        c = client()
+        with open(path, "rb") as f:
+            r = c.post("/api/upload", data={"file": (f, path.name)}, content_type="multipart/form-data")
+        assert r.status_code == 200, r.json
+        ds = r.json["dataset"]
+        assert [v["label"] for v in ds["variables"]][:2] == ["Respondent ID", "Mobile number"]
+        _check_every_variable(c, ds)
+
+
+def test_text_codes_in_excel_open():
+    c = client()
+    buf = io.BytesIO()
+    _survey_frame().to_excel(buf, index=False)
+    buf.seek(0)
+    r = c.post("/api/upload", data={"file": (buf, "survey.xlsx")}, content_type="multipart/form-data")
+    assert r.status_code == 200, r.json
+    _check_every_variable(c, r.json["dataset"])

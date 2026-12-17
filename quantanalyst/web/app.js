@@ -701,7 +701,7 @@ function renderSidebar() {
       <div class="pane-title">Variables <span class="count" id="var-count"></span>
         <span class="right"><button class="icon-btn" data-cmd="mr" title="Define a multiple-response question">${ICON.mr}</button></span></div>
       <div class="side-tools"><div class="search">${ICON.search}<input id="var-search" placeholder="Filter by name or label" autocomplete="off" spellcheck="false"></div></div>
-      <div class="vhead"><input type="checkbox" id="check-all" title="Tick all variables shown"><span></span><span>Name</span><span>Label</span><span></span></div>
+      <div class="vhead"><input type="checkbox" id="check-all" title="Tick all variables shown"><span></span><span class="vh-name">Name<span class="col-grip" title="Drag to make the Name column wider or narrower · double-click to reset"></span></span><span class="vh-label">Label</span><span></span></div>
       <div class="var-list" id="var-list"></div>
       <div class="selbar" id="selbar" hidden></div>
       <div class="side-hint" id="side-hint"></div>`;
@@ -713,12 +713,38 @@ function renderSidebar() {
       renderVarList();
     };
     sb.querySelector(".pane-title [data-cmd]").onclick = (e) => run(e.currentTarget.dataset.cmd);
+    nameColumnGrip(sb);
   }
+  // Excel and CSV headers are the questions themselves: without separate labels the Name column takes the whole width
+  sb.classList.toggle("no-labels", !hasLabels());
   $("#var-search").value = S.search;
   $("#side-hint").textContent = S.view === "analyze"
     ? "Click: table · Ctrl/Shift+click or tick: select several"
     : "Click: properties · Double-click: table · Tick: select several";
   renderVarList();
+}
+
+function hasLabels() {
+  return S.ds.variables.some((v) => v.label && v.label.trim() && v.label.trim() !== v.name);
+}
+
+function nameColumnGrip(sb) {
+  const grip = sb.querySelector(".col-grip");
+  const apply = () => { if (PREFS.nameW) sb.style.setProperty("--name-w", PREFS.nameW + "px"); else sb.style.removeProperty("--name-w"); };
+  apply();
+  grip.ondblclick = () => { PREFS.nameW = 0; savePrefs(); apply(); };
+  grip.onmousedown = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const head = sb.querySelector(".vh-name"), x0 = e.clientX, w0 = head.getBoundingClientRect().width;
+    const max = () => Math.max(80, sb.getBoundingClientRect().width - 90);
+    document.body.classList.add("resizing"); grip.classList.add("dragging");
+    const move = (ev) => { PREFS.nameW = Math.round(Math.min(max(), Math.max(50, w0 + ev.clientX - x0))); apply(); };
+    const up = () => {
+      document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up);
+      document.body.classList.remove("resizing"); grip.classList.remove("dragging"); savePrefs();
+    };
+    document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
+  };
 }
 
 function sidebarItems() {
@@ -758,7 +784,7 @@ function renderVarList() {
   $("#check-all").checked = !!allTicked;
   $("#check-all").indeterminate = !allTicked && LIST_ORDER.some((n) => S.checked.has(n));
   if (!items.length) { list.innerHTML = `<div class="empty-list">No variable matches “${esc(S.search)}”.</div>`; renderSelbar(); return; }
-  const analyze = S.view === "analyze";
+  const analyze = S.view === "analyze", noLabels = !hasLabels();
   list.innerHTML = items.map((it) => {
     if (it.type === "mr") {
       const m = it.m, inRows = S.rows.includes(m.name), open = S.expanded.has(m.name) || !!q;
@@ -767,7 +793,7 @@ function renderVarList() {
       <div class="vrow mr ${inRows && analyze ? "active" : ""} ${on ? "checked" : ""}" tabindex="0" draggable="true" data-var="${esc(m.name)}" title="${esc(m.title)} · multiple response, ${m.n_options} options${m.kind === "split" ? " (from " + esc(m.source) + ")" : ""}">
         <input type="checkbox" data-tick ${on ? "checked" : ""}>
         <span class="vicon k-mr">${ICON.mr}</span>
-        <span class="vn"><button class="caret ${open ? "open" : ""}" data-act="expand" title="${open ? "Hide" : "Show"} the options">${ICON.caret}</button>${esc(m.name)}</span>
+        <span class="vn"><button class="caret ${open ? "open" : ""}" data-act="expand" title="${open ? "Hide" : "Show"} the options">${ICON.caret}</button>${esc(noLabels ? m.title : m.name)}</span>
         <span class="vl">${esc(m.title)}</span>
         <span class="tags">${analyze && inRows ? '<span class="vbadge">R</span>' : ""}
           ${analyze ? `<button class="vact ${inRows ? "on" : ""}" data-act="row" title="One table with all the options">Row</button>` : ""}

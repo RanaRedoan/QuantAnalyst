@@ -711,7 +711,7 @@ def looks_like_multi_select(s: pd.Series) -> bool:
     if codes_only.mean() < 0.95:
         return False
     several = texts.str.contains(r"\d[\s,;|]+-?\d")
-    return several.mean() >= 0.02 and len({t for row in split_tokens(vals) if row for t in row}) >= 2
+    return bool(several.mean() >= 0.02) and len({t for row in split_tokens(vals) if row for t in row}) >= 2
 
 
 def _token_order(t: str):
