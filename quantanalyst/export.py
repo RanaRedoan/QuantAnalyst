@@ -21,6 +21,20 @@ STRONG = Side(style="thin", color="57534E")
 PCT_NAMES = {"c": "Column %", "r": "Row %", "t": "Total %"}
 
 
+_NUMBER = __import__("re").compile(r"-?\d{1,15}(\.\d+)?")
+
+
+def _label_value(text):
+    """Category labels that are plain numbers (codes 1, 2, 3 without value labels) are written as numbers,
+    so Excel doesn't flag them as "number stored as text"."""
+    if isinstance(text, str) and _NUMBER.fullmatch(text.strip()):
+        s = text.strip()
+        v = float(s) if "." in s else int(s)
+        if str(v) == s:  # keeps "007" or "1.50" as written
+            return v
+    return text
+
+
 def write(target, tables: list[dict], display: str = "both", pct: str = "c",
           layout: str = "sheets", dataset_name: str = "", decimals: int = 1):
     """target: a path or a binary file object. display: both | n | pct. pct: c | r | t.
@@ -118,33 +132,46 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     pct_fmt = "0." + "0" * decimals + "%" if decimals else "0%"
     num_fmt = "#,##0" if not t.get("weighted") else "#,##0.0"
 
-    # header
+    # header: the same look for every table, a "Total" banner (or the column variable) over N | %
     header = t["header"]
     first_header_row = row
-    for level, cells in enumerate(header):
-        if not any(c["text"] for c in cells):
-            continue
-        col = 2
-        for cell in cells[1:]:
-            span = cell["span"] * per_leaf
-            c = ws.cell(row, col, cell["text"])
-            c.font = Font(bold=True, color=INK if not cell.get("var") else ACCENT)
-            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-            if span > 1:
-                ws.merge_cells(start_row=row, start_column=col, end_row=row, end_column=col + span - 1)
-            col += span
+    if not t.get("col_vars"):
+        if last_col > 2:
+            ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=last_col)
+        c = ws.cell(row, 2, "Total")
+        c.font = Font(bold=True, color=INK)
+        c.alignment = Alignment(horizontal="center", vertical="center")
         row += 1
-    if counts and display == "both":
-        for j in range(n_leaves):
-            ws.cell(row, 2 + 2 * j, "N").font = Font(bold=True, color=MUTED)
-            ws.cell(row, 3 + 2 * j, "%").font = Font(bold=True, color=MUTED)
-            for k in (2 + 2 * j, 3 + 2 * j):
-                ws.cell(row, k).alignment = Alignment(horizontal="center")
+        if counts:
+            subs = ["N", "%"] if display == "both" else ["N" if display == "n" else "%"]
+        else:
+            subs = [cell["text"] or "Value" for cell in header[-1][1:]]
+        for k, text in enumerate(subs[: last_col - 1]):
+            c = ws.cell(row, 2 + k, text)
+            c.font = Font(bold=True, color=MUTED)
+            c.alignment = Alignment(horizontal="center", wrap_text=True)
         row += 1
-    elif counts and not t.get("col_vars"):
-        ws.cell(row, 2, "N" if display == "n" else "%").font = Font(bold=True, color=MUTED)
-        ws.cell(row, 2).alignment = Alignment(horizontal="center")
-        row += 1
+    else:
+        for level, cells in enumerate(header):
+            if not any(c["text"] for c in cells):
+                continue
+            col = 2
+            for cell in cells[1:]:
+                span = cell["span"] * per_leaf
+                c = ws.cell(row, col, _label_value(cell["text"]))
+                c.font = Font(bold=True, color=INK if not cell.get("var") else ACCENT)
+                c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                if span > 1:
+                    ws.merge_cells(start_row=row, start_column=col, end_row=row, end_column=col + span - 1)
+                col += span
+            row += 1
+        if counts and display == "both":
+            for j in range(n_leaves):
+                ws.cell(row, 2 + 2 * j, "N").font = Font(bold=True, color=MUTED)
+                ws.cell(row, 3 + 2 * j, "%").font = Font(bold=True, color=MUTED)
+                for k in (2 + 2 * j, 3 + 2 * j):
+                    ws.cell(row, k).alignment = Alignment(horizontal="center")
+            row += 1
     stub = ws.cell(row - 1, 1, t.get("stub", ""))
     stub.font = Font(bold=True, color=INK)
     stub.alignment = Alignment(vertical="bottom", wrap_text=True)
@@ -158,9 +185,10 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     # body
     for r in t["rows"]:
         is_total = r["type"] == "total"
-        label = ws.cell(row, 1, r["label"])
+        label = ws.cell(row, 1, _label_value(r["label"]))
         label.font = Font(bold=is_total, color=MUTED if r["type"] == "missing" else INK,
                           italic=r["type"] == "missing")
+        label.alignment = Alignment(horizontal="left")
         col = 2
         for cell in r["cells"]:
             if counts:
@@ -178,7 +206,7 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
             else:
                 v = cell.get("value")
                 c = ws.cell(row, col, v)
-                c.number_format = _stat_format(r, t, col - 2, v)
+                c.number_format = _stat_format(r, t, col - 2, v, decimals)
                 c.font = Font(bold=is_total, color=INK)
                 col += 1
         if is_total:
@@ -241,7 +269,7 @@ def add_chart(ws, spec: dict, top: int, left: int) -> int:
     for k, sr in enumerate(series, start=1):
         ws.cell(top + 1, data_col + k, sr["name"]).font = Font(color=MUTED, size=9)
     for i, cat in enumerate(cats, start=2):
-        ws.cell(top + i, data_col, cat).font = Font(color=MUTED, size=9)
+        ws.cell(top + i, data_col, _label_value(cat)).font = Font(color=MUTED, size=9)
         for k, sr in enumerate(series, start=1):
             v = sr["values"][i - 2]
             c = ws.cell(top + i, data_col + k, None if v is None else round(float(v), 4))
@@ -294,7 +322,7 @@ def test_line(res: dict) -> str:
     return "   ·   ".join(parts)
 
 
-def _stat_format(row: dict, t: dict, j: int, v) -> str:
+def _stat_format(row: dict, t: dict, j: int, v, decimals: int = 1) -> str:
     key = row.get("stat")
     if key is None and t.get("stat_columns"):
         cols = t["stat_columns"]
@@ -303,8 +331,8 @@ def _stat_format(row: dict, t: dict, j: int, v) -> str:
         return "#,##0" if not t.get("weighted") else "#,##0.0"
     if key in ("r", "rho"):
         return "0.000"
-    if key == "pct":
-        return '0.00"%"'
+    if key == "pct":  # same decimals as the % in frequency tables
+        return ("0." + "0" * decimals if decimals else "0") + '"%"'
     return "#,##0.00"
 
 
@@ -314,6 +342,7 @@ def _print_setup(ws):
     ws.page_setup.fitToHeight = 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.sheet_view.showGridLines = False
+    ws.sheet_view.zoomScale = 100  # every export opens at the same, readable size
 
 
 def _fit_columns(ws):
@@ -323,7 +352,11 @@ def _fit_columns(ws):
         for c in row:
             if c.value is None or c.coordinate in ws.merged_cells:
                 continue
-            text = str(c.value)
+            v = c.value
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                text = str(v)
+            else:  # as shown, e.g. 1,201.14 or 95.5%, not 1201.142857142857
+                text = f"{v:,.2f}" if isinstance(v, float) else f"{v:,}"
             if c.column == 1 and (text.startswith("•") or text.startswith("Note:") or
                                   text.startswith("Table ") or len(text) > 60):
                 continue  # long sentences may run across; don't widen the label column for them

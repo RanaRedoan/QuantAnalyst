@@ -247,3 +247,56 @@ def test_export_table_chart_or_both(sample, tmp_path):
     labels = lambda ws: [c.value for c in ws["A"]]
     assert "Primary" in labels(only_table) and "Primary" in labels(both)
     assert "Primary" not in labels(only_chart)
+
+
+def test_age_with_labelled_special_codes_is_an_amount():
+    from quantanalyst.data import Dataset
+    from quantanalyst import tables
+
+    ages = [20 + i % 60 for i in range(300)]
+    ages[3], ages[7] = -99, -98
+    df = pd.DataFrame({"age": ages, "sex": [1, 2] * 150, "district": [i % 40 + 1 for i in range(300)]})
+    ds = Dataset(df, "t", value_labels={"age": {-99: "Don't know", -98: "Refused"},
+                                        "sex": {1: "Male", 2: "Female"},
+                                        "district": {i: f"D{i}" for i in range(1, 41)}})
+    age = ds.var("age")
+    assert age.kind == "numeric" and age.amounts and set(age.special_codes) == {-99, -98}
+    assert ds.numbers("age").min() == 20  # -99 and -98 are not ages
+    t = tables.build(ds, ["age"], [], False)[0]
+    assert t["kind"] == "summary"
+    assert any("-99 “Don't know”" in n for n in t["notes"])
+    assert not any("missing" in n for n in t["notes"])
+    assert not ds.var("sex").amounts                       # codes, not amounts
+    assert ds.var("district").amounts and ds.var("district").kind == "categorical"  # switch offered, table by default
+    ds.set_view("age", "table")
+    assert tables.build(ds, ["age"], [], False)[0]["kind"] == "frequency"
+
+
+def test_export_writes_number_codes_as_numbers(tmp_path):
+    import openpyxl
+    from quantanalyst.export import _label_value
+
+    assert _label_value("2") == 2 and _label_value("-99") == -99 and _label_value("1.5") == 1.5
+    assert _label_value("007") == "007" and _label_value("1.50") == "1.50" and _label_value("Male") == "Male"
+    df = pd.DataFrame({"visit": [1] * 8 + [2] * 3 + [3], "zone": [1, 2] * 6})
+    ds = Dataset(df, "t")
+    ts = tables.build(ds, ["visit"], ["zone"], False)
+    path = tmp_path / "out.xlsx"
+    export.write(str(path), ts, layout="single")
+    ws = openpyxl.load_workbook(path)["Tables"]
+    stub = [ws.cell(r, 1).value for r in range(1, ws.max_row + 1)]
+    assert 1 in stub and 2 in stub and 3 in stub and "1" not in stub
+    assert ws.sheet_view.zoomScale == 100
+
+
+def test_every_table_gets_the_total_banner(tmp_path):
+    import openpyxl
+
+    df = pd.DataFrame({"visit": [1] * 14 + [2] * 6, "age": range(20, 40)})
+    ds = Dataset(df, "t")
+    ts = tables.build(ds, ["visit", "age"], [], False)
+    path = tmp_path / "out.xlsx"
+    export.write(str(path), ts, layout="single")
+    ws = openpyxl.load_workbook(path)["Tables"]
+    cells = [ws.cell(r, c).value for r in range(1, ws.max_row + 1) for c in (2, 3)]
+    assert cells.count("Total") == 2 and "N" in cells and "%" in cells and "Value" in cells
