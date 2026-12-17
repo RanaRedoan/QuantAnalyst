@@ -281,10 +281,13 @@ async function checkUpdate(force) {
   try {
     UPDATE = await api("/api/update/check" + (force ? "?force=1" : ""));
   } catch (e) { if (force) fail(e); return; }
-  const btn = $("#update-btn");
-  btn.hidden = !UPDATE.update;
-  btn.onclick = updateDialog;
-  if (UPDATE.update && (!UPDATE.snoozed || force)) updateDialog();
+  // shown in the toolbar and the status bar, and as a box every time the app opens
+  for (const btn of [$("#update-btn"), $("#status-update")]) {
+    btn.hidden = !UPDATE.update;
+    btn.onclick = updateDialog;
+  }
+  if (UPDATE.update) $("#status-update span").textContent = `Update available: ${UPDATE.version}`;
+  if (UPDATE.update && !document.querySelector(".modal")) updateDialog();
   else if (force && !UPDATE.update) toast(`You have the latest version (${UPDATE.current}).`);
 }
 
@@ -300,7 +303,7 @@ function updateDialog() {
       ${u.can_install ? `<button class="btn btn-primary" id="update-now">Update now</button>`
         : `<button class="btn btn-primary" id="update-page">Open download page</button>`}</span>`),
   (m) => {
-    $("#update-later", m).onclick = () => { api("/api/update/later", { version: u.version }).catch(() => {}); closeModal(); };
+    $("#update-later", m).onclick = () => closeModal(); // asks again next time the app opens
     $("#update-page", m) && ($("#update-page", m).onclick = () => { openUrl(u.url); closeModal(); });
     $("#update-now", m) && ($("#update-now", m).onclick = () => runUpdate(m));
   });

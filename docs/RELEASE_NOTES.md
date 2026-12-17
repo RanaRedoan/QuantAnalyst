@@ -9,6 +9,7 @@
 - **Multiple response is now your choice**: variables are no longer grouped automatically. Tick several variables (or Ctrl/Shift+click, or filter by the stem and tick all shown) and choose "Combine as multiple response", or use Data › Define multiple response. A variable with codes such as "1 3 5" can be split with one click.
 - **Nested tables keep your order**: the first column variable is the outer one, in the table, its title and the chart. Drag a chip onto another to reorder.
 - **Copy tables** to paste into Excel or Word (Edit › Copy all tables, or the copy button on a table).
+- **Updates are easy to spot**: when a new version is out, "Update available" shows in the status bar, and the update box appears every time the app opens. One click updates.
 - The developer's email is shown in the status bar.
 
 Download `QuantAnalyst-Setup-0.5.0.exe` below, or click *Update now* inside QuantAnalyst 0.3.0. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
