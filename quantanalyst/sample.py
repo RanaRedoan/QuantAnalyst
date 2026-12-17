@@ -23,6 +23,12 @@ def sample_dataset(n: int = 600, seed: int = 7) -> Dataset:
     owns_phone = (rng.random(n) < np.clip(phone_p, 0.05, 0.98)).astype(int)
     sat_base = 2.6 + 0.3 * (area == 1) + 0.15 * education
     satisfaction = np.clip(np.round(rng.normal(sat_base, 0.9)), 1, 5).astype(int)
+    sources = {}
+    for i, (label, base) in enumerate([("Television", .7), ("Radio", .15), ("Newspaper", .3),
+                                       ("Facebook or YouTube", .55), ("Friends and neighbours", .45)],
+                                      start=1):
+        p = base + (0.15 if label == "Facebook or YouTube" else 0) * (area == 1) - 0.05 * (sex == 2)
+        sources[f"news_{i}"] = (rng.random(n) < np.clip(p, 0.02, 0.95)).astype(int)
     weight = np.round(np.where(area == 1, 0.85, 1.2) * rng.uniform(0.8, 1.2, n), 3)
     income = income.astype(float)
     income[rng.random(n) < 0.04] = np.nan  # some people didn't say
@@ -33,7 +39,7 @@ def sample_dataset(n: int = 600, seed: int = 7) -> Dataset:
         "hhid": np.arange(1001, 1001 + n),
         "district": district, "area": area, "sex": sex, "age": age, "education": education,
         "hh_size": hh_size, "income": income, "owns_phone": owns_phone,
-        "satisfaction": satisfaction, "weight": weight,
+        "satisfaction": satisfaction, **sources, "weight": weight,
     })
     variable_labels = {
         "hhid": "Household ID",
@@ -47,6 +53,8 @@ def sample_dataset(n: int = 600, seed: int = 7) -> Dataset:
         "owns_phone": "Owns a smartphone",
         "satisfaction": "Satisfaction with local services",
         "weight": "Sampling weight",
+        "news_1": "Television", "news_2": "Radio", "news_3": "Newspaper",
+        "news_4": "Facebook or YouTube", "news_5": "Friends and neighbours",
     }
     value_labels = {
         "district": {1: "Dhaka", 2: "Chattogram", 3: "Khulna", 4: "Rajshahi"},
@@ -55,11 +63,13 @@ def sample_dataset(n: int = 600, seed: int = 7) -> Dataset:
         "education": {0: "No schooling", 1: "Primary", 2: "Secondary", 3: "Higher secondary",
                       4: "Graduate or above"},
         "owns_phone": {0: "No", 1: "Yes"},
+        **{f"news_{i}": {0: "Not selected", 1: "Selected"} for i in range(1, 6)},
         "satisfaction": {1: "Very dissatisfied", 2: "Dissatisfied", 3: "Neutral", 4: "Satisfied",
                          5: "Very satisfied"},
     }
     ds = Dataset(df, "Sample household survey", "", variable_labels, value_labels,
                  file_label="Made-up data for trying QuantAnalyst")
+    ds.mr_sets["$news"]["title"] = "Where do you get news? (select all that apply)"
     ds.variables["hhid"].kind = "text"
     ds.variables["hh_size"].kind = "numeric"
     return ds

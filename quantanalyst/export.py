@@ -8,7 +8,6 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from . import __version__
 from .interpret import pval
 
 INK = "1F2933"
@@ -46,36 +45,43 @@ def write(target, tables: list[dict], display: str = "both", pct: str = "c",
             write_table(ws, t, 1, i, display, pct, decimals)
             _fit_columns(ws)
             _contents_line(contents, i, t, f"'{name}'!A1")
+    _print_setup(contents)
+    contents.page_setup.orientation = "portrait"
     contents.column_dimensions["A"].width = 6
-    contents.column_dimensions["B"].width = 48
-    contents.column_dimensions["C"].width = 40
+    contents.column_dimensions["B"].width = max([48] + [min(len(t.get("title", "")) + 4, 90) for t in tables])
+    contents.column_dimensions["C"].width = max([40] + [min(len(t.get("subtitle", "")) + 4, 70) for t in tables])
     wb.save(target)
 
 
 def _contents_header(ws, dataset_name, display, pct):
-    ws["A1"] = "QuantAnalyst tables"
-    ws["A1"].font = Font(size=16, bold=True, color=INK)
+    """The first page: a centred title block over the list of tables."""
     shown = {"both": f"Counts and {PCT_NAMES[pct].lower()}", "n": "Counts",
              "pct": PCT_NAMES[pct]}[display]
-    lines = [f"Data: {dataset_name}" if dataset_name else "",
-             f"Shows: {shown}",
-             f"Made {datetime.now():%d %B %Y, %H:%M} with QuantAnalyst {__version__}"]
-    r = 2
-    for line in lines:
-        if line:
-            ws.cell(r, 1, line).font = Font(color=MUTED)
-            r += 1
-    ws.cell(r + 1, 1, "#").font = Font(bold=True, color=INK)
-    ws.cell(r + 1, 2, "Table").font = Font(bold=True, color=INK)
-    ws.cell(r + 1, 3, "Details").font = Font(bold=True, color=INK)
-    for c in range(1, 4):
-        ws.cell(r + 1, c).border = Border(bottom=STRONG)
-    ws._qa_next = r + 2  # type: ignore[attr-defined]
+    lines = [("QuantAnalyst tables", Font(size=14, bold=True, color=INK))]
+    if dataset_name:
+        lines.append((f"Data: {dataset_name}", Font(color=INK)))
+    lines.append((f"Shows: {shown}", Font(color=INK)))
+    lines.append((f"Made {datetime.now():%d %B %Y, %H:%M}", Font(color=MUTED)))
+    for r, (text, font) in enumerate(lines, start=1):
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=3)
+        c = ws.cell(r, 1, text)
+        c.font = font
+        c.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 24
+    r = len(lines) + 2
+    for col, text in enumerate(("#", "Table", "Details"), start=1):
+        c = ws.cell(r, col, text)
+        c.font = Font(bold=True, color=INK)
+        c.border = Border(bottom=STRONG)
+    ws.sheet_view.showGridLines = False
+    ws.freeze_panes = ws.cell(r + 1, 1)
+    ws._qa_next = r + 1  # type: ignore[attr-defined]
 
 
 def _contents_line(ws, i, t, ref):
     r = ws._qa_next  # type: ignore[attr-defined]
     ws.cell(r, 1, i).font = Font(color=MUTED)
+    ws.cell(r, 1).alignment = Alignment(horizontal="right")
     c = ws.cell(r, 2, t.get("title", ""))
     c.hyperlink = f"#{ref}"
     c.font = Font(color=ACCENT, underline="single")

@@ -156,6 +156,53 @@ def create_app(state: State | None = None) -> Flask:
         d.set_kind(name, (request.get_json(force=True) or {}).get("kind", ""))
         return jsonify(dataset=d.info())
 
+    @app.post("/api/mrset")
+    def add_mrset():
+        d = ds()
+        body = request.get_json(force=True) or {}
+        name = d.add_mr_set(body.get("members") or [], title=(body.get("title") or "").strip())
+        return jsonify(dataset=d.info(), name=name)
+
+    @app.post("/api/mrset/<path:name>/delete")
+    def delete_mrset(name):
+        d = ds()
+        d.remove_mr_set(name)
+        return jsonify(dataset=d.info())
+
+    # ---- updates -------------------------------------------------------------------------
+    @app.get("/api/update/check")
+    def update_check():
+        from . import updater
+
+        if request.args.get("force"):
+            updater.forget()
+        return jsonify(updater.check())
+
+    @app.post("/api/update/later")
+    def update_later():
+        from . import updater
+
+        updater.snooze((request.get_json(force=True) or {}).get("version", ""))
+        return jsonify(ok=True)
+
+    @app.post("/api/update/start")
+    def update_start():
+        from . import updater
+
+        return jsonify(updater.start_download())
+
+    @app.get("/api/update/status")
+    def update_status():
+        from . import updater
+
+        return jsonify(updater.status())
+
+    @app.post("/api/update/install")
+    def update_install():
+        from . import updater
+
+        return jsonify(updater.install())
+
     @app.post("/api/weight")
     def weight():
         d = ds()

@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,6 +52,7 @@ class Variable:
     dtype: str = ""
     n_missing: int = 0
     n_unique: int = 0
+    counted: object = None  # for yes/no style variables: the value that means "selected"
 
     @property
     def title(self) -> str:
@@ -67,6 +69,7 @@ class Variable:
             "has_value_labels": bool(self.value_labels),
             "n_missing": self.n_missing,
             "n_unique": self.n_unique,
+            "binary": self.counted is not None,
         }
 
 
@@ -99,6 +102,10 @@ class Dataset:
                 n_missing=int(s.isna().sum()),
                 n_unique=int(s.nunique(dropna=True)),
             )
+            self.variables[col].counted = counted_value(s, labels)
+        self.mr_sets: dict[str, dict] = {}
+        for members, stem in detect_mr_groups(self):
+            self.add_mr_set(members, stem=stem)
 
     # ---- facts -------------------------------------------------------------------------
     @property
@@ -124,7 +131,56 @@ class Dataset:
             "n_cols": self.n_cols,
             "weight": self.weight,
             "variables": [v.as_dict() for v in self.variables.values()],
+            "mr_sets": [self.mr_info(k) for k in self.mr_sets],
         }
+
+    # ---- multiple response sets ---------------------------------------------------------
+    def add_mr_set(self, members: list[str], title: str = "", stem: str = "") -> str:
+        """Group yes/no variables that are the options of one select-all-that-apply question."""
+        members = [m for m in dict.fromkeys(members) if m in self.variables]
+        if len(members) < 2:
+            raise DataError("Choose at least two variables to combine.")
+        bad = [self.variables[m].title for m in members if self.variables[m].counted is None]
+        if bad:
+            raise DataError("These variables are not yes/no (selected / not selected) answers: "
+                            + ", ".join(f"“{b}”" for b in bad[:5]))
+        if not title:
+            if stem and stem in self.variables and self.variables[stem].label:
+                title = f"{stem}: {self.variables[stem].label}"
+            elif stem:
+                title = f"{stem} (select all that apply)"
+            else:
+                title = _common_title([self.variables[m].title for m in members])
+        base = "$" + re.sub(r"\W+", "_", stem or title).strip("_")[:40]
+        name, k = base, 2
+        while name in self.mr_sets:
+            name, k = f"{base}_{k}", k + 1
+        self.mr_sets[name] = {"name": name, "title": title, "members": members, "stem": stem}
+        return name
+
+    def remove_mr_set(self, name: str):
+        self.mr_sets.pop(name, None)
+
+    def mr_info(self, name: str) -> dict:
+        s = self.mr_sets[name]
+        return {"name": name, "title": s["title"], "members": s["members"],
+                "n_options": len(s["members"]), "stem": s["stem"]}
+
+    def is_mr(self, name: str) -> bool:
+        return name in self.mr_sets
+
+    def title_of(self, name: str) -> str:
+        return self.mr_sets[name]["title"] if name in self.mr_sets else self.var(name).title
+
+    def selected(self, name: str) -> np.ndarray:
+        """True where the respondent chose this option (missing counts as not chosen)."""
+        v = self.var(name)
+        s = self.df[name]
+        if is_numeric(s) and isinstance(v.counted, (int, float)):
+            return (pd.to_numeric(s, errors="coerce") == float(v.counted)).to_numpy()
+        if v.counted == "__any__":
+            return s.notna().to_numpy()
+        return s.map(lambda x: not _is_missing(x) and _label_key(x) == v.counted).to_numpy()
 
     def set_kind(self, name: str, kind: str):
         if kind not in KINDS:
@@ -416,3 +472,61 @@ def _unique_names(names: list[str]) -> list[str]:
             seen[n] = 0
         out.append(n)
     return out
+
+
+# ---- multiple response detection ---------------------------------------------------------
+YES_WORDS = {"yes", "selected", "checked", "ticked", "chosen", "mentioned", "true", "1", "hae", "ha"}
+NO_WORDS = {"no", "not selected", "unselected", "not checked", "unchecked", "not mentioned", "false",
+            "0", "na"}
+
+
+def counted_value(s: pd.Series, labels: dict):
+    """For a variable that only says whether an option was chosen, the value meaning "chosen".
+    Returns None for anything else."""
+    vals = pd.unique(s.dropna())
+    if len(vals) == 0 or len(vals) > 2:
+        return None
+    if pd.api.types.is_bool_dtype(s):
+        return True
+    if is_numeric(s):
+        keys = {_label_key(v) for v in vals}
+        for k in sorted(keys | set(labels), key=str):
+            if str(labels.get(k, "")).strip().lower() in YES_WORDS:
+                return k
+        if keys <= {0, 1} and str(labels.get(1, "")).strip().lower() not in NO_WORDS:
+            return 1
+        if len(keys) == 1:
+            k = next(iter(keys))
+            return None if str(labels.get(k, "")).strip().lower() in NO_WORDS else k
+        return None
+    texts = {str(v).strip().lower() for v in vals}
+    yes = [v for v in vals if str(v).strip().lower() in YES_WORDS]
+    if yes and texts <= YES_WORDS | NO_WORDS:
+        return _label_key(yes[0])
+    if len(vals) == 1 and texts.isdisjoint(NO_WORDS):
+        return "__any__"  # e.g. the option's text when chosen, blank when not
+    return None
+
+
+def detect_mr_groups(ds: "Dataset") -> list[tuple[list[str], str]]:
+    """Find runs like C12_1, C12_2, … C12_98 whose members are all yes/no answers."""
+    groups: dict[str, list[str]] = {}
+    for name in ds.df.columns:
+        m = re.match(r"^(.+?)_(\d+)$", name)
+        if m:
+            groups.setdefault(m.group(1), []).append(name)
+    out = []
+    for stem, members in groups.items():
+        if len(members) >= 2 and all(ds.variables[mb].counted is not None for mb in members):
+            members.sort(key=lambda n: int(n.rsplit("_", 1)[1]))
+            out.append((members, stem))
+    return out
+
+
+def _common_title(titles: list[str]) -> str:
+    first = titles[0]
+    n = 0
+    while n < len(first) and all(len(t) > n and t[n] == first[n] for t in titles):
+        n += 1
+    common = first[:n].rstrip(" _-:.")
+    return common if len(common) >= 3 else "Multiple response: " + ", ".join(titles[:3]) + ("…" if len(titles) > 3 else "")

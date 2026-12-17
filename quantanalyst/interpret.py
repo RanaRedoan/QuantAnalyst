@@ -46,6 +46,8 @@ def table(result: dict, ds=None) -> list[str]:
             return _summary_by(result)
         if kind == "correlation":
             return _correlation(result)
+        if kind == "mr":
+            return _mr(result)
     except (ValueError, ZeroDivisionError, IndexError, TypeError):
         return []
     return []
@@ -82,6 +84,40 @@ def _frequency(result) -> list[str]:
             out.append(f"Nobody chose {q(low['label'])}.")
         else:
             out.append(f"The least common answer is {q(low['label'])} ({pct(low['cells'][0]['c'])}).")
+    return out
+
+
+def _mr(result) -> list[str]:
+    rows = _cat_rows(result)
+    base = next(r for r in result["rows"] if r["type"] == "total")["cells"][0]["n"]
+    if not base:
+        return ["Nobody answered this question."]
+    ranked = sorted(rows, key=lambda r: r["cells"][0]["n"], reverse=True)
+    out = [f"Of {num(base)} respondents, the most chosen answer is {q(ranked[0]['label'])} "
+           f"({pct(ranked[0]['cells'][0]['c'])} of respondents)"
+           + (f", followed by {q(ranked[1]['label'])} ({pct(ranked[1]['cells'][0]['c'])})."
+              if len(ranked) > 1 and ranked[1]["cells"][0]["n"] else ".")]
+    if len(ranked) >= 3:
+        low = ranked[-1]
+        out.append(f"The least chosen answer is {q(low['label'])} ({pct(low['cells'][0]['c'])}).")
+    groups = result["groups"]
+    if len(set(groups)) > 1:
+        labels = _leaf_labels(result)
+        header_top = [c for c in result["header"][0] if c.get("var")]
+        for gi in sorted(set(groups) - {0}):
+            cols = [j for j, g in enumerate(groups) if g == gi]
+            best = None
+            for r in rows:
+                vals = [(r["cells"][j]["c"], j) for j in cols if r["cells"][j]["c"] is not None]
+                if len(vals) >= 2:
+                    hi, lo = max(vals), min(vals)
+                    if best is None or hi[0] - lo[0] > best[0]:
+                        best = (hi[0] - lo[0], r["label"], hi, lo)
+            if best and best[0] >= 5:
+                by = header_top[gi - 1]["text"] if gi - 1 < len(header_top) else "group"
+                out.append(f"The biggest difference across {by} is in {q(best[1])}: {pct(best[2][0])} "
+                           f"among {labels[best[2][1]]} compared with {pct(best[3][0])} among "
+                           f"{labels[best[3][1]]}.")
     return out
 
 

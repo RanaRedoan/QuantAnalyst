@@ -14,12 +14,14 @@ A Windows app that makes survey and spreadsheet analysis easy for everyone. Open
 - **Data browser** like Stata's browse window, with a switch between labels and codes, a searchable variable list, and a details panel for each variable.
 - **Frequency tables in one click**: click a question to see counts, percentages and a small bar for each answer.
 - **Crosstabs**: put questions in Rows and Columns. Several column variables can sit side by side (sex, then urban/rural) or be nested (sex within each district). Show N and %, N only or % only, as column, row or total percentages, with optional shading to spot patterns.
+- **Multiple-response questions** (select all that apply) are detected and shown in one table.
 - **Many tables at once**: every question in Rows gets its own table, all split the same way.
 - **Numbers get averages**: numeric variables such as age or income show N, mean, standard deviation, median, minimum and maximum, for everyone and for each group.
 - **Suggested statistical tests**, picked from the kind of variables: chi-square (or Fisher's exact test for small 2×2 tables), t-test, ANOVA, Mann-Whitney, Kruskal-Wallis, correlation, and a goodness-of-fit test. Each comes with its effect size.
 - **Plain-language explanations** under every table and test, for example "Owns a smartphone and Area of residence are related: the differences you see in the table are unlikely to be due to chance alone."
 - **Survey weights**: pick a weight variable and all tables are weighted.
 - **Excel export** with one sheet per table (and a linked contents sheet) or all tables on one sheet, including the explanations and any tests you ran.
+- **Updates itself**: shows when a new version is out and installs it in one click.
 - **A built-in sample survey**, so new users can try every feature straight away.
 
 ## Privacy

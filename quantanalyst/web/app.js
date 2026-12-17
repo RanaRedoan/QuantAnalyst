@@ -27,6 +27,7 @@ const ICON = {
   categorical: '<svg class="i" viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>',
   numeric: '<svg class="i" viewBox="0 0 24 24"><path d="M9 4 7 20M17 4l-2 16M4 9h16M3 15h16"/></svg>',
   text: '<svg class="i" viewBox="0 0 24 24"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></svg>',
+  mr: '<svg class="i" viewBox="0 0 24 24"><path d="m4 7 2 2 3.5-3.5M4 15l2 2 3.5-3.5M13 8h7M13 16h7"/></svg>',
   date: '<svg class="i" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
   search: '<svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4-4"/></svg>',
   x: '<svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
@@ -94,9 +95,110 @@ async function start() {
   } catch (e) { fail(e); }
   wireGlobal();
   render();
+  setTimeout(() => checkUpdate(false), 1200);
+}
+
+// ---------------------------------------------------------------- updates
+let UPDATE = null;
+async function checkUpdate(force) {
+  try {
+    UPDATE = await api("/api/update/check" + (force ? "?force=1" : ""));
+  } catch (e) { if (force) fail(e); return; }
+  const btn = $("#update-btn");
+  btn.hidden = !UPDATE.update;
+  btn.onclick = updateDialog;
+  if (UPDATE.update && (!UPDATE.snoozed || force)) updateDialog();
+  else if (force && !UPDATE.update) toast(`You have the latest version (${UPDATE.current}).`);
+}
+
+function updateDialog() {
+  const u = UPDATE;
+  if (!u || !u.update) return;
+  const notes = (u.notes || []).length ? `<ul class="update-notes">${u.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+  modal(`
+    <h3>QuantAnalyst ${esc(u.version)} is available</h3>
+    <p>You have version ${esc(u.current)}. ${u.can_install ? "Updating takes about a minute. The app closes and opens again by itself; your data files are not touched." : "Download the new installer from the release page and run it."}</p>
+    ${notes ? `<div class="field"><label>What's new</label>${notes}</div>` : ""}
+    <div id="update-progress" hidden><div class="progress"><div id="update-bar"></div></div><p class="muted" id="update-text" style="margin:8px 0 0"></p></div>
+    <div class="actions" id="update-actions">
+      <button class="btn" id="update-later">Later</button>
+      ${u.can_install ? `<button class="btn btn-primary" id="update-now">Update now</button>`
+        : `<button class="btn btn-primary" id="update-page">Open download page</button>`}
+    </div>`,
+  (m) => {
+    $("#update-later", m).onclick = () => { api("/api/update/later", { version: u.version }).catch(() => {}); closeModal(); };
+    $("#update-page", m) && ($("#update-page", m).onclick = () => {
+      if (desktop()) window.pywebview.api.open_url(u.url); else window.open(u.url, "_blank");
+      closeModal();
+    });
+    $("#update-now", m) && ($("#update-now", m).onclick = () => runUpdate(m));
+  });
+}
+
+async function runUpdate(m) {
+  $("#update-actions", m).hidden = true;
+  $("#update-progress", m).hidden = false;
+  const text = $("#update-text", m), bar = $("#update-bar", m);
+  try {
+    let st = await api("/api/update/start", {});
+    while (st.state === "downloading") {
+      bar.style.width = (st.percent || 2) + "%";
+      text.textContent = `Downloading the update… ${st.percent || 0}%`;
+      await new Promise((r) => setTimeout(r, 500));
+      st = await api("/api/update/status");
+    }
+    if (st.state !== "ready") throw new Error(st.error || "The download did not finish.");
+    bar.style.width = "100%";
+    text.textContent = "Installing. QuantAnalyst will close and open again in a moment…";
+    const res = await api("/api/update/install", {});
+    if (!res.ok) throw new Error(res.error || "The update could not start.");
+  } catch (e) {
+    text.textContent = "";
+    $("#update-progress", m).hidden = true;
+    $("#update-actions", m).hidden = false;
+    fail(e);
+  }
+}
+
+function wireResizers() {
+  const root = document.documentElement;
+  const saved = JSON.parse(localStorage.getItem("qa-sizes") || "{}");
+  if (saved.sidebar) root.style.setProperty("--sidebar", saved.sidebar + "px");
+  if (saved.drawer) root.style.setProperty("--drawer", saved.drawer + "px");
+  document.querySelectorAll(".resizer").forEach((h) => {
+    h.onmousedown = (e) => {
+      e.preventDefault();
+      const which = h.dataset.resize;
+      const startX = e.clientX;
+      const start = parseFloat(getComputedStyle(root).getPropertyValue("--" + which));
+      h.classList.add("dragging");
+      document.body.classList.add("resizing");
+      const move = (ev) => {
+        const dx = ev.clientX - startX;
+        const w = which === "sidebar" ? Math.min(560, Math.max(200, start + dx)) : Math.min(640, Math.max(260, start - dx));
+        root.style.setProperty("--" + which, w + "px");
+        if (S.view === "data") drawGrid();
+      };
+      const up = () => {
+        document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up);
+        h.classList.remove("dragging"); document.body.classList.remove("resizing");
+        const sizes = JSON.parse(localStorage.getItem("qa-sizes") || "{}");
+        sizes[which] = parseFloat(getComputedStyle(root).getPropertyValue("--" + which));
+        localStorage.setItem("qa-sizes", JSON.stringify(sizes));
+      };
+      document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
+    };
+    h.ondblclick = () => {
+      root.style.removeProperty("--" + h.dataset.resize);
+      const sizes = JSON.parse(localStorage.getItem("qa-sizes") || "{}"); delete sizes[h.dataset.resize];
+      localStorage.setItem("qa-sizes", JSON.stringify(sizes));
+      if (S.view === "data") drawGrid();
+    };
+  });
 }
 
 function wireGlobal() {
+  wireResizers();
   $("#open-btn").onclick = openFile;
   $("#file-input").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) upload(f); };
   $("#views").onclick = (e) => { const b = e.target.closest("button[data-view]"); if (b) setView(b.dataset.view); };
@@ -154,7 +256,7 @@ async function loadSample() {
 function setDataset(ds, fresh) {
   S.ds = ds;
   if (fresh) {
-    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data" });
+    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", expanded: new Set() });
     gridCache.clear();
     toast(`Opened ${ds.name}: ${plural(ds.n_rows, "row")}, ${plural(ds.n_cols, "variable")}.`);
   }
@@ -191,12 +293,13 @@ function render() {
   $("#views").hidden = !has;
   $("#sidebar").hidden = !has;
   $("#weight-box").hidden = !has;
+  $("#rs-sidebar").hidden = !has;
   document.querySelectorAll("#views button").forEach((b) => b.classList.toggle("on", b.dataset.view === S.view));
   $("#file-info").innerHTML = has ? `
     <span class="file-name" title="${esc(S.ds.path || S.ds.name)}">${esc(S.ds.name)}</span>
     <span class="file-meta">${plural(S.ds.n_rows, "row")} · ${plural(S.ds.n_cols, "variable")}</span>` : "";
   $("#open-btn span").textContent = has ? "Open another file" : "Open file";
-  if (!has) { $("#drawer").hidden = true; return renderWelcome(); }
+  if (!has) { $("#drawer").hidden = true; $("#rs-drawer").hidden = true; return renderWelcome(); }
   renderWeight();
   renderSidebar();
   if (S.view === "data") renderData(); else renderAnalyze();
@@ -217,14 +320,16 @@ function renderWelcome() {
       <div class="formats">${fmts.map(([k, v]) => `<span class="chip-fmt" title="${esc(v.join(", "))}">${esc(k)}</span>`).join("")}</div>
     </div>
     <div class="or-sample">New here? <button class="link" id="try-sample">Try it with a sample survey</button></div>
-    <div class="steps">
+    <div class="steps" id="steps">
       <div class="step"><b><span class="n">1</span>Open your data</b><span>Excel, CSV, Stata, SPSS and more. Labels like 1 = Male are read for you.</span></div>
       <div class="step"><b><span class="n">2</span>Pick questions</b><span>Click a question for its frequency table. Add a second one to cross them.</span></div>
       <div class="step"><b><span class="n">3</span>Read and export</b><span>Every table comes with a suggested test and a plain explanation. Export to Excel.</span></div>
     </div>
+    <div class="version-line">Version ${esc(S.info?.version || "")} · <button class="link" id="check-updates">Check for updates</button></div>
   </div></div>`;
   $("#welcome-open").onclick = openFile;
   $("#try-sample").onclick = loadSample;
+  $("#check-updates").onclick = () => checkUpdate(true);
   const dz = $("#dropzone");
   dz.ondragover = () => dz.classList.add("over");
   dz.ondragleave = () => dz.classList.remove("over");
@@ -251,6 +356,9 @@ function renderWeight() {
 
 // ---------------------------------------------------------------- sidebar
 function varByName(n) { return S.ds.variables.find((v) => v.name === n); }
+function mrByName(n) { return (S.ds.mr_sets || []).find((m) => m.name === n); }
+const isMR = (n) => typeof n === "string" && n.startsWith("$") && !!mrByName(n);
+function titleOf(n) { const m = mrByName(n); if (m) return m.title; const v = varByName(n); return v ? v.title : n; }
 
 function renderSidebar() {
   const sb = $("#sidebar");
@@ -267,35 +375,82 @@ function renderSidebar() {
   }
   $("#var-search").value = S.search;
   $("#side-hint").textContent = S.view === "analyze"
-    ? "Click a question to add its table. Use + Column to cross it with others."
+    ? "Click a question to add its table. Use + Col to cross it with others."
     : "Click a variable to see its details.";
   renderVarList();
 }
 
-function renderVarList() {
+S.expanded = new Set();
+
+function sidebarItems() {
+  // variables in file order, with each multiple-response set placed before its first option
   const q = S.search.trim().toLowerCase();
-  const vars = S.ds.variables.filter((v) => !q || v.name.toLowerCase().includes(q) || v.label.toLowerCase().includes(q));
-  $("#var-count").textContent = q ? `${vars.length} of ${S.ds.n_cols}` : S.ds.n_cols;
+  const match = (v) => !q || v.name.toLowerCase().includes(q) || v.label.toLowerCase().includes(q);
+  const memberOf = {};
+  for (const m of S.ds.mr_sets || []) m.members.forEach((x) => { memberOf[x] = m; });
+  const items = [], placed = new Set();
+  let shown = 0;
+  for (const v of S.ds.variables) {
+    const m = memberOf[v.name];
+    if (m && !placed.has(m.name)) {
+      placed.add(m.name);
+      const hitMembers = m.members.map(varByName).filter(match);
+      const hitSet = !q || m.title.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
+      if (hitSet || hitMembers.length) {
+        items.push({ type: "mr", m });
+        const open = S.expanded.has(m.name) || (q && hitMembers.length);
+        if (open) (hitSet && !hitMembers.length ? m.members.map(varByName) : hitMembers).forEach((x) => { items.push({ type: "var", v: x, child: true }); shown++; });
+      }
+    }
+    if (m) continue;
+    if (match(v)) { items.push({ type: "var", v }); shown++; }
+  }
+  return { items, shown, q };
+}
+
+function renderVarList() {
+  const { items, shown, q } = sidebarItems();
+  $("#var-count").textContent = q ? `${shown} of ${S.ds.n_cols}` : S.ds.n_cols;
   const list = $("#var-list");
-  if (!vars.length) { list.innerHTML = `<div class="empty-list">No variable matches “${esc(S.search)}”.</div>`; return; }
+  if (!items.length) { list.innerHTML = `<div class="empty-list">No variable matches “${esc(S.search)}”.</div>`; return; }
   const analyze = S.view === "analyze";
-  list.innerHTML = vars.map((v) => {
+  list.innerHTML = items.map((it) => {
+    if (it.type === "mr") {
+      const m = it.m, inRows = S.rows.includes(m.name), open = S.expanded.has(m.name) || !!q;
+      return `
+      <div class="var mr ${inRows ? "active" : ""}" role="button" tabindex="0" draggable="true" data-var="${esc(m.name)}" title="${esc(m.title)} · multiple response, ${m.n_options} options">
+        <button class="caret ${open ? "open" : ""}" data-act="expand" title="${open ? "Hide" : "Show"} the options"><svg class="i" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+        <span class="vicon k-mr">${ICON.mr}</span>
+        <span class="vtitle">${esc(m.title)}</span>
+        <span class="vname">${m.n_options} options</span>
+        ${analyze ? `${inRows ? '<span class="vbadge">Row</span>' : ""}<span class="vactions">
+          <button class="vact ${inRows ? "on" : ""}" data-act="row" title="One table with all the options">Row</button>
+          <button class="vact" data-act="ungroup" title="Stop treating these as one question">Ungroup</button></span>` : ""}
+      </div>`;
+    }
+    const v = it.v;
     const inRows = S.rows.includes(v.name), inCols = S.cols.includes(v.name);
     const active = analyze ? inRows || inCols : S.selected === v.name;
-    const badge = inRows ? '<span class="vbadge">Row</span>' : inCols ? '<span class="vbadge col">Column</span>' : "";
+    const badge = inRows ? '<span class="vbadge">Row</span>' : inCols ? '<span class="vbadge col">Col</span>' : "";
     return `
-    <div class="var ${active ? "active" : ""}" role="button" tabindex="0" draggable="true" data-var="${esc(v.name)}" title="${esc(v.title)}${v.label ? " (" + esc(v.name) + ")" : ""} · ${esc(v.kind_name)}">
+    <div class="var ${it.child ? "child" : ""} ${active ? "active" : ""}" role="button" tabindex="0" draggable="true" data-var="${esc(v.name)}" title="${esc(v.title)}${v.label ? " (" + esc(v.name) + ")" : ""} · ${esc(v.kind_name)}">
       <span class="vicon k-${v.kind}">${ICON[v.kind]}</span>
-      <span class="vtext"><span class="vtitle">${esc(v.title)}</span>${v.label ? `<span class="vname">${esc(v.name)}</span>` : ""}</span>
+      <span class="vtitle">${esc(v.title)}</span>
+      ${v.label ? `<span class="vname">${esc(v.name)}</span>` : ""}
       ${analyze ? `${badge}<span class="vactions">
         <button class="vact ${inRows ? "on" : ""}" data-act="row" title="Show a table for this question">Row</button>
-        <button class="vact ${inCols ? "on" : ""}" data-act="col" title="Split other tables by this">+ Column</button></span>` : ""}
+        <button class="vact ${inCols ? "on" : ""}" data-act="col" title="Split other tables by this">+ Col</button></span>` : ""}
     </div>`;
   }).join("");
   list.querySelectorAll(".var").forEach((el) => {
     const name = el.dataset.var;
     el.onclick = (e) => {
       const act = e.target.closest("[data-act]")?.dataset.act;
+      if (act === "expand" || (isMR(name) && S.view !== "analyze")) {
+        S.expanded.has(name) ? S.expanded.delete(name) : S.expanded.add(name);
+        return renderVarList();
+      }
+      if (act === "ungroup") return ungroupMR(name);
       if (S.view === "analyze") {
         if (act === "col") toggleIn("cols", name);
         else toggleIn("rows", name);
@@ -307,7 +462,42 @@ function renderVarList() {
   });
 }
 
+async function ungroupMR(name) {
+  try {
+    S.ds = (await api(`/api/mrset/${encodeURIComponent(name)}/delete`, {})).dataset;
+    S.rows = S.rows.filter((n) => n !== name);
+    toast("The options are separate variables again.");
+    rebuild();
+  } catch (e) { fail(e); }
+}
+
+function combineDialog(members) {
+  const titles = members.map(titleOf);
+  modal(`
+    <h3>Combine into one multiple-response table</h3>
+    <p>Use this when these ${members.length} yes/no variables are the options of one “select all that apply” question. You'll get one table that shows how many people chose each option.</p>
+    <div class="field"><label for="mr-title">Question</label>
+      <input id="mr-title" class="input" placeholder="e.g. Which keyboards do you use?" value=""></div>
+    <p class="muted" style="margin:10px 0 0;font-size:12.5px">Options: ${esc(titles.slice(0, 6).join(", "))}${titles.length > 6 ? "…" : ""}</p>
+    <div class="actions"><button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="mr-ok">Combine</button></div>`,
+  (m) => {
+    $("#mr-title", m).focus();
+    $("#mr-ok", m).onclick = async () => {
+      try {
+        const res = await api("/api/mrset", { members, title: $("#mr-title", m).value });
+        closeModal();
+        S.ds = res.dataset;
+        const first = S.rows.findIndex((n) => members.includes(n));
+        S.rows = S.rows.filter((n) => !members.includes(n));
+        S.rows.splice(Math.max(0, first), 0, res.name);
+        rebuild();
+      } catch (e) { fail(e); }
+    };
+  });
+}
+
 function toggleIn(which, name) {
+  if (which === "cols" && isMR(name)) return toast("A multiple-response question can only go in Rows.", "error");
   const other = which === "rows" ? "cols" : "rows";
   const list = S[which];
   if (list.includes(name)) S[which] = list.filter((n) => n !== name);
@@ -414,9 +604,9 @@ function scrollToVar(name) {
 // ---------------------------------------------------------------- details drawer
 async function renderDrawer() {
   const dr = $("#drawer");
-  if (!S.ds || !S.selected || S.view !== "data") { dr.hidden = true; return; }
+  if (!S.ds || !S.selected || S.view !== "data") { dr.hidden = true; $("#rs-drawer").hidden = true; return; }
   const name = S.selected;
-  dr.hidden = false;
+  dr.hidden = false; $("#rs-drawer").hidden = false;
   dr.innerHTML = `<div class="loading"><span class="spinner"></span>Loading…</div>`;
   let v;
   try { v = await api(`/api/variable/${encodeURIComponent(name)}`); } catch (e) { fail(e); dr.hidden = true; return; }
@@ -495,6 +685,7 @@ function renderAnalyze() {
             <div class="chips">${chips("cols")}</div>
           </div>
         </div>
+        ${combineBar()}
         <div class="options">
           <span class="opt">Show
             <span class="segmented" id="disp">
@@ -520,6 +711,13 @@ function renderAnalyze() {
   renderResults();
 }
 
+function combineBar() {
+  const bins = S.rows.filter((n) => !isMR(n) && varByName(n)?.binary);
+  if (bins.length < 2) return "";
+  return `<div class="combine-bar">${ICON.mr}<span><b>${bins.length} of your rows are yes/no answers.</b> If they are options of one “select all that apply” question, show them in one table.</span>
+    <button class="btn btn-sm" id="combine-btn">Combine into one table</button></div>`;
+}
+
 function chips(which) {
   const list = S[which];
   if (!list.length) {
@@ -528,9 +726,8 @@ function chips(which) {
       : "Optional. Drag a question here, or use “+ Column” in the list."}</div>`;
   }
   return list.map((n) => {
-    const v = varByName(n);
-    return `<span class="chip ${which === "cols" ? "col" : ""}" draggable="true" data-chip="${esc(n)}" data-from="${which}" title="${esc(v ? v.title : n)}">
-      <span>${esc(v ? v.title : n)}</span><button data-remove="${esc(n)}" data-from="${which}" title="Remove">${ICON.x}</button></span>`;
+    return `<span class="chip ${which === "cols" ? "col" : ""} ${isMR(n) ? "mrchip" : ""}" draggable="true" data-chip="${esc(n)}" data-from="${which}" title="${esc(titleOf(n))}">
+      ${isMR(n) ? ICON.mr : ""}<span>${esc(titleOf(n))}</span><button data-remove="${esc(n)}" data-from="${which}" title="Remove">${ICON.x}</button></span>`;
   }).join("");
 }
 
@@ -552,6 +749,7 @@ function wireBuilder() {
       if (!name) return;
       e.preventDefault(); e.stopPropagation();
       const to = z.dataset.zone, other = to === "rows" ? "cols" : "rows";
+      if (to === "cols" && isMR(name)) return toast("A multiple-response question can only go in Rows.", "error");
       S[other] = S[other].filter((n) => n !== name);
       if (!S[to].includes(name)) S[to] = [...S[to], name];
       rebuild();
@@ -563,6 +761,7 @@ function wireBuilder() {
   $("#miss").onchange = (e) => { S.showMissing = e.target.checked; rebuild(); };
   $("#heat").onchange = (e) => { S.heat = e.target.checked; renderResults(); };
   $("#export-btn").onclick = exportDialog;
+  $("#combine-btn") && ($("#combine-btn").onclick = () => combineDialog(S.rows.filter((n) => !isMR(n) && varByName(n)?.binary)));
 }
 
 let buildSeq = 0;
@@ -639,8 +838,8 @@ function tableHTML(t) {
   const per = counts && S.display === "both" ? 2 : 1;
   const groups = t.groups;
   const gstart = groups.map((g, j) => j > 0 && g !== groups[j - 1]);
-  const isFreq = t.kind === "frequency";
-  const heat = S.heat && counts && t.kind === "crosstab" && S.display !== "n";
+  const isFreq = (t.kind === "frequency" || t.kind === "mr") && !t.col_vars.length;
+  const heat = S.heat && counts && (t.kind === "crosstab" || t.kind === "mr") && t.col_vars.length && S.display !== "n";
   const header = t.header.filter((row) => row.some((c) => c.text));
   const needSub = counts && (per === 2 || !t.col_vars.length);
   let h = "<thead>";

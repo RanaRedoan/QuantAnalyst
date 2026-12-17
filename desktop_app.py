@@ -115,6 +115,13 @@ class JsApi:
             path += ".xlsx"
         return path
 
+    def open_url(self, url):
+        """Open a GitHub page in the web browser."""
+        if url.startswith("https://github.com/"):
+            import webbrowser
+
+            webbrowser.open(url)
+
     def open_folder(self, path):
         """Show a saved file in Explorer."""
         if os.name == "nt" and path:
@@ -183,6 +190,13 @@ def main() -> int:
             logging.getLogger(__name__).exception("Self-test failed")
             raise
     setup_logging()
+    try:
+        sys.path.insert(0, str(root()))
+        from quantanalyst.updater import clean_old_installers
+
+        clean_old_installers()  # the installer of an update that already ran
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("Could not clean old installers")
     port = args.port or free_port()
     start_server(port)
     url = f"http://127.0.0.1:{port}/"

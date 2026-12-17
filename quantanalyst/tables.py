@@ -30,18 +30,25 @@ def build(ds: Dataset, rows: list[str], cols: list[str] | None = None, nested: b
     if not rows:
         raise DataError("Choose at least one variable for the rows.")
     for name in list(rows) + cols:
-        ds.var(name)
+        ds.title_of(name)
+    mr_cols = [c for c in cols if ds.is_mr(c)]
+    if mr_cols:
+        raise DataError(f"“{ds.title_of(mr_cols[0])}” is a multiple-response question. "
+                        "Put it in Rows; columns need single-answer questions.")
     out = []
     for r in rows:
         try:
-            out.append(table(ds, r, [c for c in cols if c != r], nested, show_missing))
+            if ds.is_mr(r):
+                out.append(mr_table(ds, r, cols, nested))
+            else:
+                out.append(table(ds, r, [c for c in cols if c != r], nested, show_missing))
         except DataError as e:
             out.append(error_card(ds, r, str(e)))
     return out
 
 
 def error_card(ds: Dataset, row: str, message: str) -> dict:
-    return {"kind": "error", "title": ds.var(row).title, "row_var": row, "message": message}
+    return {"kind": "error", "title": ds.title_of(row), "row_var": row, "message": message}
 
 
 def table(ds: Dataset, row: str, cols: list[str], nested: bool, show_missing: bool) -> dict:
@@ -218,6 +225,71 @@ def crosstab(ds: Dataset, row: str, cols: list[str], nested: bool, show_missing:
     }
     result["interpretation"] = interpret.table(result, ds)
     result["tests"] = stats.suggest(ds, row, cols, nested)
+    return result
+
+
+def mr_table(ds: Dataset, name: str, cols: list[str], nested: bool) -> dict:
+    """A select-all-that-apply question: one row per option, percentages of respondents."""
+    st_ = ds.mr_sets[name]
+    members = st_["members"]
+    if any(ds.var(c).kind == "numeric" for c in cols):
+        raise DataError("A numeric variable can't be split into columns. Change its type to "
+                        "Categories, or leave it out of Columns.")
+    chosen = np.column_stack([ds.selected(m) for m in members])
+    answered = np.column_stack([ds.df[m].notna().to_numpy() for m in members]).any(axis=1)
+    w = ds.weights().to_numpy()
+    leaves, groups = _leaves(ds, cols, nested)
+    k = len(members)
+    counts = np.zeros((k, len(leaves)))
+    base = np.zeros(len(leaves))
+    for j, (_, _, mask) in enumerate(leaves):
+        m = mask & answered
+        base[j] = w[m].sum()
+        counts[:, j] = (chosen[m] * w[m, None]).sum(axis=0)
+    group_of = np.array([g for g, _, _ in leaves])
+    row_in_group = np.zeros_like(counts)
+    group_base = np.zeros(len(leaves))
+    for g in set(group_of):
+        gm = group_of == g
+        row_in_group[:, gm] = counts[:, gm].sum(axis=1, keepdims=True)
+        group_base[gm] = base[gm].sum()
+
+    out_rows = []
+    for i, m in enumerate(members):
+        out_rows.append({"label": ds.var(m).title, "type": "cat", "var": m,
+                         "cells": [{"n": _num(counts[i, j]), "c": _pct(counts[i, j], base[j]),
+                                    "r": _pct(counts[i, j], row_in_group[i, j]),
+                                    "t": _pct(counts[i, j], group_base[j])}
+                                   for j in range(len(leaves))]})
+    out_rows.append({"label": "Respondents", "type": "total",
+                     "cells": [{"n": _num(base[j]), "c": 100.0 if base[j] else None,
+                                "r": _pct(base[j], group_base[j]), "t": _pct(base[j], group_base[j])}
+                               for j in range(len(leaves))]})
+    total_choices = float(counts[:, 0].sum())
+    notes = ["Percentages are of respondents. They can add up to more than 100% because people "
+             "could choose more than one answer."]
+    if base[0]:
+        notes.append(f"On average each respondent chose {total_choices / base[0]:.1f} answers.")
+    not_asked = float(w[~answered].sum())
+    if not_asked:
+        notes.append(f"{_fmt_n(not_asked)} people with no answer to any option are left out.")
+    if ds.weight:
+        notes.append(f"Weighted by {ds.var(ds.weight).title}.")
+    result = {
+        "kind": "mr",
+        "title": st_["title"],
+        "subtitle": "Multiple response" + ("" if not cols else ", " + _subtitle(ds, name, cols, nested).lower()),
+        "row_var": name, "col_vars": cols, "nested": nested,
+        "stub": "Answer",
+        "header": _header(ds, cols, nested, leaves),
+        "groups": [g for g, _, _ in leaves],
+        "rows": out_rows,
+        "value_type": "counts",
+        "weighted": bool(ds.weight),
+        "notes": notes,
+        "tests": [],
+    }
+    result["interpretation"] = interpret.table(result, ds)
     return result
 
 

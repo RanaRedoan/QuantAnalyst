@@ -46,3 +46,20 @@ def test_upload_rejects_unknown_type():
     r = client().post("/api/upload", data={"file": (io.BytesIO(b"x"), "a.pdf")},
                       content_type="multipart/form-data")
     assert r.status_code == 400 and "not supported" in r.json["error"]
+
+
+def test_update_check(monkeypatch):
+    from quantanalyst import updater
+
+    release = {"tag_name": "v99.0.0", "html_url": "https://github.com/RanaRedoan/QuantAnalyst/releases/tag/v99.0.0",
+               "body": "## QuantAnalyst 99.0.0\n\n- **Faster** tables\n- [Docs](x) updated\n",
+               "assets": [{"name": "QuantAnalyst-Setup-99.0.0.exe", "size": 10, "digest": "sha256:ab",
+                           "browser_download_url": "https://github.com/RanaRedoan/QuantAnalyst/releases/download/v99.0.0/x.exe"}]}
+    monkeypatch.setattr(updater, "_fetch_latest", lambda: release)
+    updater.forget()
+    r = client().get("/api/update/check").json
+    assert r["update"] and r["version"] == "99.0.0" and r["notes"] == ["Faster tables", "Docs updated"]
+    assert "sha256" not in r and r["can_install"] is False  # only the installed Windows app updates itself
+    monkeypatch.setattr(updater, "_fetch_latest", lambda: {**release, "tag_name": "v0.0.1"})
+    assert client().get("/api/update/check?force=1").json["update"] is False
+    updater.forget()
