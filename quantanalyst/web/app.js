@@ -21,6 +21,7 @@ const S = {
   building: false,
   testCache: {},         // "test|row|col" -> result
   chartOpen: {},         // row variable -> chart opened with its Chart button
+  chartType: {},         // row variable -> chart type the user picked (bar, donut, …)
   projectPath: "",       // where the open project was saved
   panes: { sidebar: true, drawer: true },
 };
@@ -507,7 +508,7 @@ async function restoreUi(proj, warnings) {
   Object.assign(S, {
     rows: (ui.rows || []).filter(known), cols: (ui.cols || []).filter(known),
     nested: !!ui.nested, showMissing: !!ui.showMissing, display: ui.display || "both", pct: ui.pct || "c",
-    labels: ui.labels !== false, flags: ui.flags || {}, chartOpen: ui.charts || {}, view: ui.view === "analyze" ? "analyze" : "data",
+    labels: ui.labels !== false, flags: ui.flags || {}, chartOpen: ui.charts || {}, chartType: ui.chartType || {}, view: ui.view === "analyze" ? "analyze" : "data",
   });
   for (const t of ui.tests || []) {
     try {
@@ -525,7 +526,7 @@ async function restoreUi(proj, warnings) {
 function uiState() {
   return {
     view: S.view, rows: S.rows, cols: S.cols, nested: S.nested, showMissing: S.showMissing,
-    display: S.display, pct: S.pct, labels: S.labels, flags: S.flags, charts: S.chartOpen,
+    display: S.display, pct: S.pct, labels: S.labels, flags: S.flags, charts: S.chartOpen, chartType: S.chartType,
     tests: Object.values(S.testCache).map((r) => r._spec).filter(Boolean),
   };
 }
@@ -573,7 +574,7 @@ async function closeData() {
 function setDataset(ds, fresh, quiet) {
   S.ds = ds;
   if (fresh) {
-    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", flags: {}, chartOpen: {} });
+    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", flags: {}, chartOpen: {}, chartType: {} });
     S.checked = new Set(); S.expanded = new Set(); S.anchor = null;
     gridCache.clear();
     if (!quiet) toast(`Opened ${ds.name}: ${plural(ds.n_rows, "row")}, ${plural(ds.n_cols, "variable")}.`);
@@ -1392,7 +1393,14 @@ function cardHTML(t, i) {
     return `<article class="card" data-card="${i}"><div class="card-head"><div><span class="num">${i + 1}</span><h3>${esc(t.title)}</h3></div>${tools}</div>
       <div class="card-error">${esc(t.message)}</div></article>`;
   }
-  const chart = open ? `<div class="chart-box"><h5>Chart <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(t.chart.measure || "")}</span></h5>${chartHTML(t.chart)}</div>` : "";
+  let chart = "";
+  if (open) {
+    const spec = chartView(t.chart, S.chartType[t.row_var]);
+    const opts = t.chart.options || [t.chart.type];
+    const picker = opts.length > 1 ? `<select class="select chart-type" data-chart-type="${i}" title="Chart type (the Excel export uses the same)">
+        ${opts.map((o) => `<option value="${o}" ${o === spec.type ? "selected" : ""}>${CHART_NAMES[o] || o}${o === t.chart.type ? " (suggested)" : ""}</option>`).join("")}</select>` : "";
+    chart = `<div class="chart-box"><h5>Chart <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(spec.measure || "")}</span>${picker}</h5>${chartHTML(spec)}</div>`;
+  }
   const v = t.kind !== "mr" ? varByName(t.row_var) : null;
   const viewSwitch = v && numberLike(v) ? `<span class="segmented view-switch" title="How to show this numeric variable">
       <button data-view-var="${esc(v.name)}" data-mode="table" class="${v.view === "table" ? "on" : ""}" title="One row for each value">Full table</button>
@@ -1482,15 +1490,109 @@ function niceMax(v) {
 const fmtV = (v, unit) => (v === null || v === undefined ? "–" : unit === "%" ? `${(Math.round(v * 10) / 10).toFixed(1)}%` : Math.abs(v) >= 1000 ? nf0.format(v) : nf2.format(v));
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
+const CHART_NAMES = { bar: "Bar", column: "Column", stacked: "Stacked bar (100%)", stacked_col: "Stacked column (100%)",
+  pie: "Pie", donut: "Donut", line: "Line", hist: "Histogram" };
+
+// the spec drawn as another of its types (same rules as charts.view in the engine)
+function chartView(spec, kind) {
+  const opts = spec.options || [spec.type];
+  kind = opts.includes(kind) ? kind : spec.type === "grouped" ? "bar" : spec.type;
+  const out = { ...spec, type: kind };
+  if ((spec.transpose || []).includes(kind)) {
+    out.categories = spec.series.map((s) => s.name);
+    out.series = spec.categories.map((c, i) => ({ name: c, values: spec.series.map((s) => s.values[i]) }));
+    out.note = "";
+  }
+  if (kind === "pie" || kind === "donut") out.series = out.series.slice(0, 1);
+  return out;
+}
+
 function chartHTML(spec) {
   const C = colors();
   const fs = 10.5, charW = fs * 0.56;
   const W = 460;
   const unit = spec.unit;
   const series = spec.series, cats = spec.categories;
-  const legend = series.length > 1 ? `<div class="legend">${series.map((s, k) => `<span><i style="background:${C[k]}"></i>${esc(s.name)}</span>`).join("")}</div>` : "";
+  const legend = series.length > 1 ? `<div class="legend">${series.map((s, k) => `<span><i style="background:${C[k % C.length]}"></i>${esc(s.name)}</span>`).join("")}</div>` : "";
   const note = spec.note ? `<div class="chart-note">${esc(spec.note)}</div>` : "";
   const tipText = (cat, s, v) => `<b>${esc(cat)}</b>${series.length > 1 ? ` · ${esc(s)}` : ""}: ${fmtV(v, unit)}`;
+  const svg = (H, g) => `<svg class="chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>`;
+
+  if (spec.type === "pie" || spec.type === "donut") {
+    const vals = series[0].values.map((v) => Math.max(0, v || 0)), sum = vals.reduce((a, b) => a + b, 0) || 1;
+    const R = 78, cx = R + 6, cy = R + 6, r0 = spec.type === "donut" ? R * 0.58 : 0, H = 2 * R + 12;
+    const pt = (a, r) => [cx + r * Math.sin(a), cy - r * Math.cos(a)];
+    let a = 0, g = "";
+    vals.forEach((v, i) => {
+      if (!v) return;
+      const a1 = a + (2 * Math.PI * v) / sum, big = a1 - a > Math.PI ? 1 : 0;
+      const [x0, y0] = pt(a, R), [x1, y1] = pt(Math.min(a1, a + 2 * Math.PI - 1e-4), R);
+      let d = `M${x0},${y0} A${R},${R} 0 ${big} 1 ${x1},${y1}`;
+      if (r0) { const [x2, y2] = pt(Math.min(a1, a + 2 * Math.PI - 1e-4), r0), [x3, y3] = pt(a, r0); d += ` L${x2},${y2} A${r0},${r0} 0 ${big} 0 ${x3},${y3} Z`; }
+      else d += ` L${cx},${cy} Z`;
+      g += `<path class="mark" data-tip="${esc(tipText(cats[i], "", v))}" d="${d}" fill="${C[i % C.length]}" stroke="var(--panel)" stroke-width="2"/>`;
+      a = a1;
+    });
+    // legend with values, beside the circle
+    const lx = 2 * R + 30, step = 18, ly = cy - ((cats.length - 1) * step) / 2;
+    cats.forEach((c, i) => {
+      const y = ly + i * step;
+      g += `<rect x="${lx}" y="${y - 6}" width="10" height="10" rx="2" fill="${C[i % C.length]}"/>`
+        + `<text class="lab" x="${lx + 16}" y="${y + 3}">${esc(clip(c, 30))}</text>`
+        + `<text x="${W - 4}" y="${y + 3}" text-anchor="end">${fmtV(series[0].values[i], unit)}</text>`;
+    });
+    return svg(Math.max(H, cats.length * step + 8), g) + note;
+  }
+
+  if (spec.type === "column" || spec.type === "stacked_col" || spec.type === "line") {
+    const stacked = spec.type === "stacked_col", line = spec.type === "line", k = series.length, n = cats.length;
+    const H = 210, padL = 38, padR = 6, padT = 16, padB = 34, plotH = H - padT - padB;
+    const all = series.flatMap((s) => s.values).filter((v) => v !== null && v !== undefined);
+    const max = stacked ? 100 : niceMax(Math.max(...all, 0));
+    const bw = (W - padL - padR) / n, y = (v) => padT + plotH * (1 - (v || 0) / max);
+    let g = "";
+    for (let q = 0; q <= 4; q++) {
+      const yy = padT + plotH * (1 - q / 4);
+      g += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${yy}" y2="${yy}"/><text x="${padL - 4}" y="${yy + 3.5}" text-anchor="end">${stacked ? (25 * q) + "%" : unit === "%" || max < 10 ? fmtV((max * q) / 4, unit).replace(".0%", "%") : nf0.format((max * q) / 4)}</text>`;
+    }
+    const every = Math.ceil(n / Math.max(1, Math.floor((W - padL) / 46)));
+    const maxChars = Math.max(3, Math.floor((bw * every - 4) / charW));
+    cats.forEach((c, i) => {
+      if (i % every === 0) g += `<text class="lab" x="${padL + i * bw + bw / 2}" y="${H - padB + 13}" text-anchor="middle">${esc(clip(String(c), maxChars))}</text>`;
+    });
+    const showVals = k === 1 && n <= 16;
+    if (line) {
+      series.forEach((s, j) => {
+        const pts = s.values.map((v, i) => [padL + i * bw + bw / 2, y(v)]);
+        g += `<polyline points="${pts.map((p) => p.join(",")).join(" ")}" fill="none" stroke="${C[j % C.length]}" stroke-width="2" stroke-linejoin="round"/>`;
+        pts.forEach(([px, py], i) => {
+          g += `<circle class="mark" data-tip="${esc(tipText(cats[i], s.name, s.values[i]))}" cx="${px}" cy="${py}" r="${n > 30 ? 2 : 3.5}" fill="${C[j % C.length]}" stroke="var(--panel)" stroke-width="1.5"/>`;
+          if (showVals && n <= 12) g += `<text x="${px}" y="${py - 7}" text-anchor="middle">${fmtV(s.values[i], unit)}</text>`;
+        });
+      });
+    } else if (stacked) {
+      const cw = Math.min(46, bw * 0.62);
+      cats.forEach((c, i) => {
+        let base = 0;
+        series.forEach((s, j) => {
+          const v = s.values[i] || 0, top = y(base + v), h = y(base) - top;
+          if (h > 0) g += `<rect class="mark" data-tip="${esc(tipText(c, s.name, v))}" x="${padL + i * bw + (bw - cw) / 2}" y="${top + (base ? 0 : 0)}" width="${cw}" height="${Math.max(0.5, h - 1)}" fill="${C[j % C.length]}"/>`;
+          base += v;
+        });
+      });
+    } else {
+      const inner = Math.min(bw * 0.74, k * 26), cw = inner / k;
+      cats.forEach((c, i) => {
+        series.forEach((s, j) => {
+          const v = s.values[i], top = y(v), x = padL + i * bw + (bw - inner) / 2 + j * cw;
+          g += `<rect class="mark" data-tip="${esc(tipText(c, s.name, v))}" x="${x + (k > 1 ? 0.5 : 0)}" y="${top}" width="${Math.max(1, cw - (k > 1 ? 1 : 0))}" height="${Math.max(0, padT + plotH - top)}" rx="2" fill="${C[j % C.length]}"/>`;
+          if (showVals) g += `<text x="${x + cw / 2}" y="${top - 4}" text-anchor="middle">${fmtV(v, unit)}</text>`;
+        });
+      });
+    }
+    g += `<line class="axis" x1="${padL}" x2="${W - padR}" y1="${padT + plotH}" y2="${padT + plotH}"/>`;
+    return svg(H, g) + legend + note;
+  }
 
   if (spec.type === "hist") {
     const H = 170, padL = 34, padB = 30, padT = 8;
@@ -1649,6 +1751,12 @@ function wireCards(area) {
     if (PREFS.charts && open) { PREFS.charts = false; savePrefs(); S.results.forEach((x) => { S.chartOpen[x.row_var] = x !== t; }); }
     else S.chartOpen[t.row_var] = !open;
     renderResults(); renderMenubar(); render();
+  });
+  area.querySelectorAll("[data-chart-type]").forEach((sel) => sel.onchange = () => {
+    const i = +sel.dataset.chartType, t = S.results[i];
+    S.chartType[t.row_var] = sel.value;
+    const card = area.querySelector(`[data-card="${i}"]`);
+    if (card) { card.outerHTML = cardHTML(t, i); wireCards(area); }
   });
   area.querySelectorAll("[data-copy]").forEach((b) => b.onclick = () => copyTables([S.results[+b.dataset.copy]]));
   area.querySelectorAll("[data-drop]").forEach((b) => b.onclick = () => {
@@ -1817,7 +1925,7 @@ async function doExport(list, layout) {
   const tables = list.map((t) => {
     const f = flagsOf(t);
     return { ...t, export_reading: f.reading, export_tests: f.tests, export_table: f.what !== "chart" || !t.chart,
-      export_chart: !!(t.chart && f.what !== "table") };
+      export_chart: !!(t.chart && f.what !== "table"), chart_type: t.chart ? chartView(t.chart, S.chartType[t.row_var]).type : null };
   });
   const body = { tables, display: S.display, pct: S.pct, layout, filename, decimals: PREFS.decimals };
   try {

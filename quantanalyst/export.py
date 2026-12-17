@@ -44,27 +44,46 @@ def write(target, tables: list[dict], display: str = "both", pct: str = "c",
     contents.title = "Contents"
     _contents_header(contents, dataset_name, display, pct)
     used = {"Contents"}
+    # every table sheet keeps column A and row 1 empty as a margin: the table starts in B2
     if layout == "single":
         ws = wb.create_sheet("Tables")
-        row = 1
+        row = 2
         for i, t in enumerate(tables, start=1):
             start = row
-            row = write_table(ws, t, row, i, display, pct, decimals) + 2
-            _contents_line(contents, i, t, f"'Tables'!A{start}")
+            row = write_table(_Margin(ws), t, row, i, display, pct, decimals) + 3
+            _contents_line(contents, i, t, f"'Tables'!B{start}")
         _fit_columns(ws)
     else:
         for i, t in enumerate(tables, start=1):
             name = _sheet_name(f"T{i} {t.get('title', '')}", used)
             ws = wb.create_sheet(name)
-            write_table(ws, t, 1, i, display, pct, decimals)
+            write_table(_Margin(ws), t, 2, i, display, pct, decimals)
             _fit_columns(ws)
-            _contents_line(contents, i, t, f"'{name}'!A1")
+            _contents_line(contents, i, t, f"'{name}'!B2")
     _print_setup(contents)
     contents.page_setup.orientation = "portrait"
     contents.column_dimensions["A"].width = 6
     contents.column_dimensions["B"].width = max([48] + [min(len(t.get("title", "")) + 4, 90) for t in tables])
     contents.column_dimensions["C"].width = max([40] + [min(len(t.get("subtitle", "")) + 4, 70) for t in tables])
     wb.save(target)
+
+
+class _Margin:
+    """A worksheet seen one column to the right, so tables are written from column B and column A
+    stays an empty margin. Only cell(), merge_cells() and add_chart() need the shift."""
+
+    def __init__(self, ws, dx: int = 1):
+        self._ws, self._dx = ws, dx
+
+    def cell(self, row, column, value=None):
+        return self._ws.cell(row, column + self._dx, value)
+
+    def merge_cells(self, start_row, start_column, end_row, end_column):
+        self._ws.merge_cells(start_row=start_row, start_column=start_column + self._dx,
+                             end_row=end_row, end_column=end_column + self._dx)
+
+    def __getattr__(self, name):
+        return getattr(self._ws, name)
 
 
 def _contents_header(ws, dataset_name, display, pct):
@@ -108,9 +127,6 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     start_row = row
     ws.cell(row, 1, f"Table {number}. {t.get('title', '')}").font = Font(size=13, bold=True, color=INK)
     row += 1
-    if t.get("subtitle"):
-        ws.cell(row, 1, t["subtitle"]).font = Font(color=MUTED, italic=True)
-        row += 1
     if t.get("kind") == "error":
         ws.cell(row, 1, t.get("message", "")).font = Font(color="B91C1C")
         return row
@@ -118,7 +134,7 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     if t.get("chart") and t.get("export_chart") and not t.get("export_table", True):
         # chart only: the chart where the table would be, then the reading and tests below it
         try:
-            row = add_chart(ws, t["chart"], row, 1)
+            row = add_chart(ws, t["chart"], row, 1, t.get("chart_type"))
         except Exception:  # noqa: BLE001
             pass
         for note in t.get("notes", []):
@@ -225,7 +241,8 @@ def write_table(ws, t: dict, row: int, number: int, display: str, pct: str, deci
     row = _reading_and_tests(ws, t, row)
     if t.get("chart") and t.get("export_chart", True):
         try:
-            row = max(row, add_chart(ws, t["chart"], start_row, last_col + 2))
+            # one row below the title, so a long title is never covered by the chart
+            row = max(row, add_chart(ws, t["chart"], start_row + 2, last_col + 2, t.get("chart_type")))
         except Exception:  # noqa: BLE001 — never lose the tables over a chart
             pass
     return row - 1
@@ -257,54 +274,168 @@ def _reading_and_tests(ws, t: dict, row: int) -> int:
 PALETTE = ["257DE0", "F47230", "00B894", "F2A600", "EE7FAC", "008A17", "6A4CE2", "EC4647"]
 
 
-def add_chart(ws, spec: dict, top: int, left: int) -> int:
-    """A native Excel chart next to the table, drawn from a small data block beside it.
-    Returns the first row below the chart, so tables on one sheet never run under it."""
-    from openpyxl.chart import BarChart, Reference
+def _rich(size: float = 9, color: str = "4B5563", bold: bool = False):
+    from openpyxl.chart.text import RichText
+    from openpyxl.drawing.text import CharacterProperties, Font as DFont, Paragraph, ParagraphProperties
 
+    cp = CharacterProperties(sz=int(size * 100), b=bold, solidFill=color, latin=DFont(typeface="Calibri"))
+    return RichText(p=[Paragraph(pPr=ParagraphProperties(defRPr=cp), endParaRPr=cp)])
+
+
+def _title(text: str):
+    from openpyxl.chart.text import RichText, Text
+    from openpyxl.chart.title import Title
+    from openpyxl.drawing.text import (CharacterProperties, Font as DFont, Paragraph, ParagraphProperties,
+                                       RegularTextRun)
+
+    cp = CharacterProperties(sz=1200, b=True, solidFill=INK, latin=DFont(typeface="Calibri"))
+    para = Paragraph(pPr=ParagraphProperties(defRPr=cp), r=[RegularTextRun(rPr=cp, t=text)])
+    return Title(tx=Text(rich=RichText(p=[para])), overlay=False)
+
+
+def _line(color: str | None = None, width_pt: float = 0.75):
+    from openpyxl.chart.shapes import GraphicalProperties
+    from openpyxl.drawing.line import LineProperties
+
+    ln = LineProperties(noFill=True) if color is None else LineProperties(solidFill=color, w=int(width_pt * 12700))
+    return GraphicalProperties(ln=ln)
+
+
+def add_chart(ws, spec: dict, top: int, left: int, kind: str | None = None) -> int:
+    """A native, editable Excel chart next to the table. It is drawn from a small "Chart data" block
+    beside it, so changing those numbers, colours or the chart type in Excel works as usual.
+    No border, the house palette, values on the marks. Returns the first row below the chart."""
+    from openpyxl.chart import BarChart, DoughnutChart, LineChart, PieChart, Reference
+    from openpyxl.chart.label import DataLabelList
+    from openpyxl.chart.marker import DataPoint, Marker
+
+    from .charts import view
+
+    spec = view(spec, kind)
+    kind = spec["type"]
     cats, series = spec["categories"], spec["series"]
-    data_col = left + 11  # the chart covers about ten columns; its numbers sit just right of it
+    pct = spec.get("unit") == "%"
+    many = len(series) > 1
+
+    # the numbers the chart reads (editable)
+    data_col = left + 11
     ws.cell(top, data_col, "Chart data").font = Font(bold=True, color=MUTED, size=9)
     ws.cell(top + 1, data_col, spec.get("measure", "")).font = Font(color=MUTED, size=9)
     for k, sr in enumerate(series, start=1):
-        ws.cell(top + 1, data_col + k, sr["name"]).font = Font(color=MUTED, size=9)
+        ws.cell(top + 1, data_col + k, _label_value(sr["name"])).font = Font(color=MUTED, size=9)
     for i, cat in enumerate(cats, start=2):
         ws.cell(top + i, data_col, _label_value(cat)).font = Font(color=MUTED, size=9)
         for k, sr in enumerate(series, start=1):
             v = sr["values"][i - 2]
             c = ws.cell(top + i, data_col + k, None if v is None else round(float(v), 4))
-            c.number_format = "0.0" if spec.get("unit") == "%" else "#,##0.00"
+            c.number_format = "0.0" if pct else "#,##0.00"
             c.font = Font(color=MUTED, size=9)
-    kind = spec["type"]
-    ch = BarChart()
-    ch.type = "col" if kind == "hist" else "bar"
-    if kind == "stacked":
-        ch.grouping = "percentStacked"
-        ch.overlap = 100
-    ch.gapWidth = 5 if kind == "hist" else 60
-    ch.title = spec.get("title", "")
-    ch.y_axis.title = spec.get("measure", "")
-    ch.y_axis.majorGridlines = None if kind == "stacked" else ch.y_axis.majorGridlines
-    ch.legend = None if len(series) < 2 else ch.legend
-    if ch.legend is not None:
-        ch.legend.position = "b"
-    data = Reference(ws, min_col=data_col + 1, max_col=data_col + len(series), min_row=top + 1,
+    sheet, dx = getattr(ws, "_ws", ws), getattr(ws, "_dx", 0)  # references use real columns
+    data = Reference(sheet, min_col=data_col + 1 + dx, max_col=data_col + len(series) + dx, min_row=top + 1,
                      max_row=top + 1 + len(cats))
-    ch.add_data(data, titles_from_data=True)
-    ch.set_categories(Reference(ws, min_col=data_col, min_row=top + 2, max_row=top + 1 + len(cats)))
-    if ch.type == "bar":
-        ch.x_axis.scaling.orientation = "maxMin"  # first category on top, like the table
-    ch.x_axis.delete = False
-    ch.y_axis.delete = False
-    for k, sr in enumerate(ch.series):
-        color = PALETTE[k % len(PALETTE)]
-        sr.graphicalProperties.solidFill = color
-        sr.graphicalProperties.line.solidFill = color
-    rows_tall = max(14, min(32, 4 + len(cats) * (len(series) if kind == "grouped" else 1)))
-    ch.height = rows_tall * 0.53
-    ch.width = 17
+    labels = Reference(sheet, min_col=data_col + dx, min_row=top + 2, max_row=top + 1 + len(cats))
+    value_fmt = '0.0"%"' if pct else "#,##0.0"
+
+    def data_labels(position: str | None = None, percent_of_whole: bool = False):
+        dl = DataLabelList()
+        dl.showVal, dl.showSerName, dl.showCatName, dl.showLegendKey = True, False, False, False
+        dl.showPercent, dl.showLeaderLines, dl.showBubbleSize = False, False, False
+        dl.numFmt = value_fmt
+        if position:
+            dl.dLblPos = position
+        dl.txPr = _rich(9, "374151")
+        return dl
+
+    if kind in ("pie", "donut"):
+        ch = DoughnutChart(holeSize=58) if kind == "donut" else PieChart()
+        ch.add_data(data, titles_from_data=True)
+        ch.set_categories(labels)
+        sr = ch.series[0]
+        for i in range(len(cats)):
+            pt = DataPoint(idx=i)
+            pt.graphicalProperties.solidFill = PALETTE[i % len(PALETTE)]
+            pt.graphicalProperties.line.solidFill = "FFFFFF"
+            pt.graphicalProperties.line.width = 19050
+            sr.dPt.append(pt)
+        sr.dLbls = data_labels("bestFit" if kind == "pie" else None)
+        ch.legend.position = "r"
+        width, height = 14, 8
+    elif kind == "line":
+        ch = LineChart()
+        ch.add_data(data, titles_from_data=True)
+        ch.set_categories(labels)
+        for k, sr in enumerate(ch.series):
+            color = PALETTE[k % len(PALETTE)]
+            sr.smooth = False
+            sr.graphicalProperties.line.solidFill = color
+            sr.graphicalProperties.line.width = 28575
+            sr.marker = Marker(symbol="circle", size=6)
+            sr.marker.graphicalProperties = _line(color)
+            sr.marker.graphicalProperties.solidFill = color
+        if not many and len(cats) <= 12:
+            ch.dataLabels = data_labels("t")
+        width, height = 16, 8
+    else:
+        ch = BarChart()
+        horizontal = kind in ("bar", "stacked")
+        ch.type = "bar" if horizontal else "col"
+        if kind in ("stacked", "stacked_col"):
+            ch.grouping, ch.overlap = "percentStacked", 100
+            ch.gapWidth = 55
+        else:
+            ch.grouping = "clustered"
+            ch.gapWidth = 6 if kind == "hist" else (70 if many else 55)
+            if many:
+                ch.overlap = -8
+        ch.add_data(data, titles_from_data=True)
+        ch.set_categories(labels)
+        for k, sr in enumerate(ch.series):
+            color = PALETTE[k % len(PALETTE)]
+            sr.graphicalProperties.solidFill = color
+            sr.graphicalProperties.line.solidFill = "FFFFFF" if kind in ("stacked", "stacked_col") else color
+        if not many and len(cats) <= 24:
+            ch.dataLabels = data_labels("outEnd")
+        elif kind in ("stacked", "stacked_col") and len(cats) <= 8 and len(series) <= 5:
+            ch.dataLabels = data_labels("ctr")
+            ch.dataLabels.txPr = _rich(8, "FFFFFF", bold=True)
+            ch.dataLabels.numFmt = '0.0"%";;;'  # no label on empty (0%) segments
+        if horizontal:
+            ch.x_axis.scaling.orientation = "maxMin"  # first category on top, like the table
+            ch.y_axis.crosses = "max"                 # and the value axis along the bottom
+        n_bars = len(cats) * (len(series) if many and kind == "bar" else 1)
+        width = 16
+        height = max(6.5, min(16, 1.8 + n_bars * 0.62)) if horizontal else 8
+
+    ch.title = _title(spec.get("title", ""))
+    ch.style = 2
+    ch.roundedCorners = False
+    ch.graphical_properties = _line(None)            # no border around the chart
+    ch.plot_area.graphicalProperties = _line(None)
+    if kind in ("pie", "donut"):
+        ch.legend.txPr = _rich(9)
+    else:
+        ch.x_axis.delete = False
+        ch.y_axis.delete = False
+        ch.x_axis.title = None
+        ch.y_axis.title = None
+        ch.x_axis.txPr = _rich(9)
+        ch.y_axis.txPr = _rich(9, "6B7280")
+        ch.x_axis.majorTickMark = "none"
+        ch.y_axis.majorTickMark = "none"
+        ch.x_axis.spPr = _line("BFBFBF")
+        ch.y_axis.spPr = _line(None)
+        ch.y_axis.majorGridlines.spPr = _line("E7E5E4")
+        ch.y_axis.number_format = "0%" if kind in ("stacked", "stacked_col") else ('0"%"' if pct else "General")
+        if kind not in ("stacked", "stacked_col"):
+            ch.y_axis.scaling.min = 0  # bars start at zero, so their lengths compare honestly
+        if many:
+            ch.legend.position = "b"
+            ch.legend.txPr = _rich(9)
+        else:
+            ch.legend = None
+    ch.width, ch.height = width, height
     ws.add_chart(ch, ws.cell(top, left).coordinate)
-    return top + rows_tall + 1
+    return top + int(height / 0.53) + 2
 
 
 def test_line(res: dict) -> str:
@@ -357,12 +488,13 @@ def _fit_columns(ws):
                 text = str(v)
             else:  # as shown, e.g. 1,201.14 or 95.5%, not 1201.142857142857
                 text = f"{v:,.2f}" if isinstance(v, float) else f"{v:,}"
-            if c.column == 1 and (text.startswith("•") or text.startswith("Note:") or
+            if c.column == 2 and (text.startswith("•") or text.startswith("Note:") or
                                   text.startswith("Table ") or len(text) > 60):
                 continue  # long sentences may run across; don't widen the label column for them
             widths[c.column] = max(widths.get(c.column, 0), min(len(text), 60))
     for col, w in widths.items():
-        ws.column_dimensions[get_column_letter(col)].width = max(10, w + 2) if col > 1 else max(18, w + 2)
+        ws.column_dimensions[get_column_letter(col)].width = max(10, w + 2) if col > 2 else max(18, w + 2)
+    ws.column_dimensions["A"].width = 3  # the empty margin
 
 
 def _sheet_name(text: str, used: set) -> str:

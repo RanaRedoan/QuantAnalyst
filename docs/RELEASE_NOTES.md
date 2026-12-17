@@ -1,3 +1,13 @@
+## QuantAnalyst 0.6.0
+
+- Total column comes last in crosstabs
+- More chart types, suggested from your data: column, donut, pie, line, stacked column
+- Pick the chart type on each table; Excel uses the same type
+- Cleaner Excel charts: no border, values on the bars, fully editable
+- Excel sheets start at B2 with an empty margin, without the "By …" line
+
+Download `QuantAnalyst-Setup-0.6.0.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 0.5.4
 
 - Fixes age and other whole numbers in Stata files showing only a full table
