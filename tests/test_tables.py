@@ -128,9 +128,11 @@ def test_multiple_response_detected_and_counted():
     assert s["members"] == ["C12_1", "C12_2", "C12_98"] and s["title"].startswith("C12: Which")
     t = tables.build(ds, ["$C12"])[0]
     assert t["kind"] == "mr"
-    ridmik, avro, other, resp = t["rows"]
-    assert (ridmik["cells"][0]["n"], resp["cells"][0]["n"]) == (3, 5)  # the empty row is left out
-    assert ridmik["cells"][0]["c"] == pytest.approx(60)
+    ridmik, avro, other, total = t["rows"]
+    freq, of_responses, of_cases = (c["value"] for c in ridmik["cells"])
+    assert (freq, t["n_valid"], t["n_missing"]) == (3, 5, 1)  # like Stata's mrtab
+    assert of_responses == pytest.approx(100 * 3 / 6) and of_cases == pytest.approx(60)
+    assert total["cells"][0]["value"] == 6 and total["cells"][2]["value"] == pytest.approx(120)
     assert "Ridmik" in t["interpretation"][0]
 
 
@@ -152,3 +154,23 @@ def test_manual_multiple_response_set():
     from quantanalyst.data import DataError
     with pytest.raises(DataError):
         ds.add_mr_set(["H_1", "H_2"])
+
+
+def test_answer_string_split_into_options():
+    df = pd.DataFrame({"q5": ["1 3", "2", None, "1 2 3", "3", "1", "2 3", "1"],
+                       "sex": [1, 2, 1, 2, 1, 2, 1, 2]})
+    ds = Dataset(df, "t", variable_labels={"q5": "Which apps?"},
+                 value_labels={"sex": {1: "Male", 2: "Female"}})
+    assert ds.mr_sets["$q5"]["kind"] == "split"
+    t = tables.build(ds, ["$q5"])[0]
+    assert [r["cells"][0]["value"] for r in t["rows"]] == [4, 3, 4, 11]
+    assert t["n_valid"] == 7
+    by = tables.build(ds, ["$q5"], ["sex"])[0]
+    assert by["rows"][-1]["label"] == "Valid cases"
+
+
+def test_answer_string_linked_to_its_yes_no_set():
+    df = pd.DataFrame({"C3": ["1 2", "2", "1"], "C3_1": [1, 0, 1], "C3_2": [1, 1, 0]} | {
+        "C3": ["1 2", "2", "1", "2", "1 2"], "C3_1": [1, 0, 1, 0, 1], "C3_2": [1, 1, 0, 1, 1]})
+    ds = Dataset(df, "t", variable_labels={"C3_1": "Tea", "C3_2": "Coffee"})
+    assert list(ds.mr_sets) == ["$C3"] and ds.mr_sets["$C3"]["source"] == "C3"

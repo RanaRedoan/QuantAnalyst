@@ -29,6 +29,9 @@ def sample_dataset(n: int = 600, seed: int = 7) -> Dataset:
                                       start=1):
         p = base + (0.15 if label == "Facebook or YouTube" else 0) * (area == 1) - 0.05 * (sex == 2)
         sources[f"news_{i}"] = (rng.random(n) < np.clip(p, 0.02, 0.95)).astype(int)
+    news = np.array([" ".join(str(i) for i in range(1, 6) if sources[f"news_{i}"][r]) for r in range(n)],
+                    dtype=object)
+    news[news == ""] = None
     weight = np.round(np.where(area == 1, 0.85, 1.2) * rng.uniform(0.8, 1.2, n), 3)
     income = income.astype(float)
     income[rng.random(n) < 0.04] = np.nan  # some people didn't say
@@ -39,7 +42,7 @@ def sample_dataset(n: int = 600, seed: int = 7) -> Dataset:
         "hhid": np.arange(1001, 1001 + n),
         "district": district, "area": area, "sex": sex, "age": age, "education": education,
         "hh_size": hh_size, "income": income, "owns_phone": owns_phone,
-        "satisfaction": satisfaction, **sources, "weight": weight,
+        "satisfaction": satisfaction, "news": news, **sources, "weight": weight,
     })
     variable_labels = {
         "hhid": "Household ID",
@@ -53,6 +56,7 @@ def sample_dataset(n: int = 600, seed: int = 7) -> Dataset:
         "owns_phone": "Owns a smartphone",
         "satisfaction": "Satisfaction with local services",
         "weight": "Sampling weight",
+        "news": "Where do you get news?",
         "news_1": "Television", "news_2": "Radio", "news_3": "Newspaper",
         "news_4": "Facebook or YouTube", "news_5": "Friends and neighbours",
     }
@@ -69,7 +73,6 @@ def sample_dataset(n: int = 600, seed: int = 7) -> Dataset:
     }
     ds = Dataset(df, "Sample household survey", "", variable_labels, value_labels,
                  file_label="Made-up data for trying QuantAnalyst")
-    ds.mr_sets["$news"]["title"] = "Where do you get news? (select all that apply)"
     ds.variables["hhid"].kind = "text"
     ds.variables["hh_size"].kind = "numeric"
     return ds

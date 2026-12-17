@@ -229,21 +229,56 @@ def crosstab(ds: Dataset, row: str, cols: list[str], nested: bool, show_missing:
 
 
 def mr_table(ds: Dataset, name: str, cols: list[str], nested: bool) -> dict:
-    """A select-all-that-apply question: one row per option, percentages of respondents."""
+    """A select-all-that-apply question, laid out like Stata's mrtab.
+
+    Valid cases are people who chose at least one option. "% of responses" shares out all the
+    choices made; "% of cases" is the share of valid cases who chose the option (these add up to
+    more than 100% because people could choose several)."""
     st_ = ds.mr_sets[name]
-    members = st_["members"]
     if any(ds.var(c).kind == "numeric" for c in cols):
         raise DataError("A numeric variable can't be split into columns. Change its type to "
                         "Categories, or leave it out of Columns.")
-    chosen = np.column_stack([ds.selected(m) for m in members])
-    answered = np.column_stack([ds.df[m].notna().to_numpy() for m in members]).any(axis=1)
+    labels, chosen = ds.mr_matrix(name)
+    if not labels:
+        raise DataError("This question has no options with answers.")
+    valid = chosen.any(axis=1)
     w = ds.weights().to_numpy()
+    n_valid = float(w[valid].sum())
+    n_missing = float(w[~valid].sum())
+    notes = [f"Valid cases: {_fmt_n(n_valid)}   ·   Missing cases: {_fmt_n(n_missing)} "
+             "(no option chosen, or not asked)."]
+    if ds.weight:
+        notes.append(f"Weighted by {ds.var(ds.weight).title}.")
+    base_result = {
+        "kind": "mr", "title": st_["title"], "row_var": name, "col_vars": cols, "nested": nested,
+        "stub": "Answer", "weighted": bool(ds.weight), "tests": [], "n_valid": _num(n_valid),
+        "n_missing": _num(n_missing),
+    }
+
+    if not cols:  # the mrtab layout: Freq. | % of responses | % of cases
+        freq = (chosen[valid] * w[valid, None]).sum(axis=0)
+        total = float(freq.sum())
+        rows = [{"label": lab, "type": "cat",
+                 "cells": [{"value": _num(f)}, {"value": _pct(f, total)}, {"value": _pct(f, n_valid)}]}
+                for lab, f in zip(labels, freq)]
+        rows.append({"label": "Total", "type": "total",
+                     "cells": [{"value": _num(total)}, {"value": 100.0 if total else None},
+                               {"value": _pct(total, n_valid)}]})
+        result = {**base_result,
+                  "subtitle": "Multiple response",
+                  "header": [[{"text": "", "span": 1}, {"text": "Freq.", "span": 1},
+                              {"text": "% of responses", "span": 1}, {"text": "% of cases", "span": 1}]],
+                  "groups": [1, 1, 1], "rows": rows, "value_type": "stats",
+                  "stat_columns": ["n", "pct", "pct"], "notes": notes}
+        result["interpretation"] = interpret.table(result, ds)
+        return result
+
     leaves, groups = _leaves(ds, cols, nested)
-    k = len(members)
+    k = len(labels)
     counts = np.zeros((k, len(leaves)))
     base = np.zeros(len(leaves))
     for j, (_, _, mask) in enumerate(leaves):
-        m = mask & answered
+        m = mask & valid
         base[j] = w[m].sum()
         counts[:, j] = (chosen[m] * w[m, None]).sum(axis=0)
     group_of = np.array([g for g, _, _ in leaves])
@@ -253,42 +288,22 @@ def mr_table(ds: Dataset, name: str, cols: list[str], nested: bool) -> dict:
         gm = group_of == g
         row_in_group[:, gm] = counts[:, gm].sum(axis=1, keepdims=True)
         group_base[gm] = base[gm].sum()
-
-    out_rows = []
-    for i, m in enumerate(members):
-        out_rows.append({"label": ds.var(m).title, "type": "cat", "var": m,
-                         "cells": [{"n": _num(counts[i, j]), "c": _pct(counts[i, j], base[j]),
-                                    "r": _pct(counts[i, j], row_in_group[i, j]),
-                                    "t": _pct(counts[i, j], group_base[j])}
-                                   for j in range(len(leaves))]})
-    out_rows.append({"label": "Respondents", "type": "total",
+    out_rows = [{"label": lab, "type": "cat",
+                 "cells": [{"n": _num(counts[i, j]), "c": _pct(counts[i, j], base[j]),
+                            "r": _pct(counts[i, j], row_in_group[i, j]),
+                            "t": _pct(counts[i, j], group_base[j])} for j in range(len(leaves))]}
+                for i, lab in enumerate(labels)]
+    out_rows.append({"label": "Valid cases", "type": "total",
                      "cells": [{"n": _num(base[j]), "c": 100.0 if base[j] else None,
                                 "r": _pct(base[j], group_base[j]), "t": _pct(base[j], group_base[j])}
                                for j in range(len(leaves))]})
-    total_choices = float(counts[:, 0].sum())
-    notes = ["Percentages are of respondents. They can add up to more than 100% because people "
-             "could choose more than one answer."]
-    if base[0]:
-        notes.append(f"On average each respondent chose {total_choices / base[0]:.1f} answers.")
-    not_asked = float(w[~answered].sum())
-    if not_asked:
-        notes.append(f"{_fmt_n(not_asked)} people with no answer to any option are left out.")
-    if ds.weight:
-        notes.append(f"Weighted by {ds.var(ds.weight).title}.")
-    result = {
-        "kind": "mr",
-        "title": st_["title"],
-        "subtitle": "Multiple response" + ("" if not cols else ", " + _subtitle(ds, name, cols, nested).lower()),
-        "row_var": name, "col_vars": cols, "nested": nested,
-        "stub": "Answer",
-        "header": _header(ds, cols, nested, leaves),
-        "groups": [g for g, _, _ in leaves],
-        "rows": out_rows,
-        "value_type": "counts",
-        "weighted": bool(ds.weight),
-        "notes": notes,
-        "tests": [],
-    }
+    notes.insert(0, "Column percentages are % of cases: the share of valid cases in each column who "
+                    "chose the option. They add up to more than 100% because people could choose "
+                    "several answers.")
+    result = {**base_result,
+              "subtitle": "Multiple response, " + _subtitle(ds, name, cols, nested).lower(),
+              "header": _header(ds, cols, nested, leaves), "groups": [g for g, _, _ in leaves],
+              "rows": out_rows, "value_type": "counts", "notes": notes}
     result["interpretation"] = interpret.table(result, ds)
     return result
 

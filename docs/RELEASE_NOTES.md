@@ -1,9 +1,8 @@
-## QuantAnalyst 0.2.0
+## QuantAnalyst 0.3.0
 
-- **Multiple-response questions**: "select all that apply" questions stored as yes/no variables (such as C12_1, C12_2 … C12_98) are found automatically and shown in one table, with the share of respondents who chose each option. Split them by any other question, combine yes/no variables by hand, or ungroup a set.
-- **Compact variable list**: one line per variable, with the options of a multiple-response question grouped under it.
-- **Resizable panels**: drag the edge of the variable list or the details panel to make it wider or narrower. Double-click the edge to reset.
-- **Updates inside the app**: when a new version is out, QuantAnalyst shows "Update available". Click *Update now* and it downloads, checks and installs the new version, then opens again by itself. You can also click *Check for updates* on the start page.
-- **Excel export**: the contents sheet now opens with a centred title block.
+- **Multiple-response tables like Stata's mrtab**: Freq., % of responses and % of cases for each option, a Total row, and the number of valid and missing cases. Split by other questions, the columns show % of cases with a Valid cases row.
+- **Answer strings are understood**: a select-all question saved as one text variable with codes such as "1 3 5" is split into its options automatically, using the labels of the matching yes/no variables when they exist. When both are in the file they are treated as the same question.
+- **Start page fits on one screen**, with no scrolling.
+- **Footer** with the app version and a "Developed by Rana Redoan" contact link.
 
-Download `QuantAnalyst-Setup-0.2.0.exe` below and run it. It updates the installed version. From now on, later versions can be installed from inside the app. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+Download `QuantAnalyst-Setup-0.3.0.exe` below, or click *Update now* inside QuantAnalyst 0.2.0. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.

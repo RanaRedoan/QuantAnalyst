@@ -89,19 +89,27 @@ def _frequency(result) -> list[str]:
 
 def _mr(result) -> list[str]:
     rows = _cat_rows(result)
-    base = next(r for r in result["rows"] if r["type"] == "total")["cells"][0]["n"]
+    base = result.get("n_valid") or 0
     if not base:
-        return ["Nobody answered this question."]
-    ranked = sorted(rows, key=lambda r: r["cells"][0]["n"], reverse=True)
-    out = [f"Of {num(base)} respondents, the most chosen answer is {q(ranked[0]['label'])} "
-           f"({pct(ranked[0]['cells'][0]['c'])} of respondents)"
-           + (f", followed by {q(ranked[1]['label'])} ({pct(ranked[1]['cells'][0]['c'])})."
-              if len(ranked) > 1 and ranked[1]["cells"][0]["n"] else ".")]
+        return ["Nobody chose any of these answers."]
+    if result["value_type"] == "stats":  # Freq. | % of responses | % of cases
+        n_of = lambda r: r["cells"][0]["value"] or 0  # noqa: E731
+        case_pct = lambda r: r["cells"][2]["value"]  # noqa: E731
+    else:
+        n_of = lambda r: r["cells"][0]["n"] or 0  # noqa: E731
+        case_pct = lambda r: r["cells"][0]["c"]  # noqa: E731
+    ranked = sorted(rows, key=n_of, reverse=True)
+    out = [f"Of {num(base)} people who answered, {pct(case_pct(ranked[0]))} chose {q(ranked[0]['label'])}, "
+           f"the most common answer"
+           + (f"; {q(ranked[1]['label'])} comes next ({pct(case_pct(ranked[1]))})." if len(ranked) > 1 and n_of(ranked[1]) else ".")]
     if len(ranked) >= 3:
         low = ranked[-1]
-        out.append(f"The least chosen answer is {q(low['label'])} ({pct(low['cells'][0]['c'])}).")
+        out.append(f"The least chosen answer is {q(low['label'])} ({pct(case_pct(low))} of cases).")
+    total_choices = sum(n_of(r) for r in rows)
+    if total_choices:
+        out.append(f"On average each person chose {total_choices / base:.1f} answers.")
     groups = result["groups"]
-    if len(set(groups)) > 1:
+    if result["value_type"] == "counts" and len(set(groups)) > 1:
         labels = _leaf_labels(result)
         header_top = [c for c in result["header"][0] if c.get("var")]
         for gi in sorted(set(groups) - {0}):

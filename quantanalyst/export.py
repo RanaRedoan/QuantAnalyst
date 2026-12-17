@@ -229,6 +229,8 @@ def _stat_format(row: dict, t: dict, j: int, v) -> str:
         return "#,##0" if not t.get("weighted") else "#,##0.0"
     if key in ("r", "rho"):
         return "0.000"
+    if key == "pct":
+        return '0.00"%"'
     return "#,##0.00"
 
 
