@@ -1,4 +1,24 @@
+## QuantAnalyst 0.5.1
+
+- Update box is compact, with What's new in its own scroll box
+- Update buttons always stay on screen
+
+Download `QuantAnalyst-Setup-0.5.1.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 0.5.0
+
+- New desktop-style look: menu bar, toolbar, smaller text
+- Dark theme and adjustable text size
+- Numbers as a full table, a summary, or your own ranges
+- Charts open with a button; export table, chart or both
+- Save your work as a project (.qap) and carry on later
+- Multiple response only when you choose it
+- Nested tables keep your column order
+- Update notice in the status bar and at every start
+
+Download `QuantAnalyst-Setup-0.5.0.exe` below, or click *Update now* inside QuantAnalyst 0.3.0. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
+### Details
 
 - **A desktop-style workspace**: a menu bar (File, Edit, View, Data, Statistics, Graphics, Window, Help) and toolbar, smaller and denser text, a Name | Label variable list, a properties pane, and a status bar. The open file's name is shown at the top instead of the logo.
 - **Dark theme and text size**: View › Theme, View › Larger / Smaller text (Ctrl+= and Ctrl+-), and Edit › Preferences for decimals, charts and highlighting.
@@ -11,8 +31,6 @@
 - **Copy tables** to paste into Excel or Word (Edit › Copy all tables, or the copy button on a table).
 - **Updates are easy to spot**: when a new version is out, "Update available" shows in the status bar, and the update box appears every time the app opens. One click updates.
 - The developer's email is shown in the status bar.
-
-Download `QuantAnalyst-Setup-0.5.0.exe` below, or click *Update now* inside QuantAnalyst 0.3.0. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
 
 ## QuantAnalyst 0.3.0
 

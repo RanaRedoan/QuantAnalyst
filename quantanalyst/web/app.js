@@ -297,7 +297,7 @@ function updateDialog() {
   const notes = (u.notes || []).length ? `<ul class="update-notes">${u.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
   modal(dlg(`QuantAnalyst ${esc(u.version)} is available`, `
     <p>You have version ${esc(u.current)}. ${u.can_install ? "Updating takes about a minute. The app closes and opens again by itself; your data files are not touched." : "Download the new installer from the release page and run it."}</p>
-    ${notes ? `<div class="field"><label>What's new</label>${notes}</div>` : ""}
+    ${notes ? `<div class="field"><label>What's new</label><div class="notes-box">${notes}</div></div>` : ""}
     <div id="update-progress" hidden><div class="progress"><div id="update-bar"></div></div><p class="muted" id="update-text" style="margin:8px 0 0"></p></div>`,
   `<span id="update-actions" style="display:flex;gap:6px"><button class="btn" id="update-later">Later</button>
       ${u.can_install ? `<button class="btn btn-primary" id="update-now">Update now</button>`
