@@ -1,3 +1,10 @@
+## QuantAnalyst 0.5.4
+
+- Fixes age and other whole numbers in Stata files showing only a full table
+- Full table, Summary and Ranges also for numbers in Columns
+
+Download `QuantAnalyst-Setup-0.5.4.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 0.5.3
 
 - Age, members and other amounts get Full table, Summary and Ranges even when a few answers have labels

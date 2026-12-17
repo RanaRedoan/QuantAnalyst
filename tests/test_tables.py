@@ -300,3 +300,14 @@ def test_every_table_gets_the_total_banner(tmp_path):
     ws = openpyxl.load_workbook(path)["Tables"]
     cells = [ws.cell(r, c).value for r in range(1, ws.max_row + 1) for c in (2, 3)]
     assert cells.count("Total") == 2 and "N" in cells and "%" in cells and "Value" in cells
+
+
+def test_whole_numbers_with_missing_stored_as_objects_are_numbers():
+    # pyreadstat gives Stata byte/int variables with missing answers as Python objects: 36, 46, nan
+    ages = pd.Series([20 + i % 50 for i in range(200)], dtype=object)
+    ages[::9] = np.nan
+    ds = Dataset(pd.DataFrame({"a12_age": ages, "sex": pd.Series([1, 2] * 100, dtype=object)}), "t")
+    age = ds.var("a12_age")
+    assert age.kind == "numeric" and age.amounts and ds.info()["variables"][0]["numeric_storage"]
+    assert tables.build(ds, ["a12_age"], [], False)[0]["kind"] == "summary"
+    assert tables.build(ds, ["sex"], ["a12_age"], False)[0]["kind"] == "summary_by"
