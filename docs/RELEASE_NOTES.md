@@ -1,3 +1,11 @@
+## QuantAnalyst 1.7.2
+
+- New start page: an overview of your file (types, labels, missing values, things worth checking) and a codebook for any variable
+- Clearer messages, e.g. why some variables can't be combined as multiple response (options need 1/0 or Yes/No)
+- Nested columns: a line under each outer group (e.g. district) shows which columns belong to it
+
+Download `QuantAnalyst-Setup-1.7.2.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.7.1
 
 - Nested columns show only combinations that exist (an upazila only under its own district), so no empty columns

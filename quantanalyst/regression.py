@@ -74,7 +74,7 @@ def _terms(ds: Dataset, name: str, references: dict):
     """Columns for one predictor: a number as it is, a category as 0/1 columns against a reference."""
     if ds.is_mr(name):
         raise DataError(f"“{ds.title_of(name)}” is a multiple response question. Use its options "
-                        "(the separate yes/no variables) to explain the outcome.")
+                        "(its 1/0 or Yes/No variables, one per answer) to explain the outcome.")
     v = ds.var(name)
     if v.kind == "numeric":
         return [{"var": name, "title": v.title, "label": v.title, "kind": "number"}], \

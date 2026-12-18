@@ -61,3 +61,19 @@ def test_kind_and_weight_rules(sample):
     assert sample.var("education").kind == "numeric"
     sample.set_weight("weight")
     assert sample.weights().sum() > 0
+
+
+def test_overview_and_codebook_count_from_the_data():
+    from quantanalyst.sample import sample_dataset
+    d = sample_dataset()
+    ov = d.overview()
+    assert sum(ov["kinds"].values()) == d.n_cols
+    assert all(0 < m["n_missing"] < d.n_rows for m in ov["most_missing"])
+    cb = d.codebook("district")
+    assert cb["valid"] + cb["missing"] == d.n_rows
+    assert sum(c["n"] for c in cb["codes"]) == cb["valid"]
+    assert all(c["label"] for c in cb["codes"])
+    age = d.codebook("age")
+    assert "stats" in age and "codes" not in age
+    hh = d.codebook("hhid")
+    assert hh.get("all_unique") or "top" in hh or "stats" in hh

@@ -83,7 +83,7 @@ class Variable:
 class Dataset:
     def __init__(self, df: pd.DataFrame, name: str, path: str = "",
                  variable_labels: dict | None = None, value_labels: dict | None = None,
-                 file_label: str = ""):
+                 file_label: str = "", label_sets: dict | None = None):
         df = _numbers_as_numbers(df.copy())
         df.columns = _unique_names([str(c) for c in df.columns])
         df = df.reset_index(drop=True)
@@ -91,6 +91,7 @@ class Dataset:
         self.name = name
         self.path = path
         self.file_label = file_label
+        self.label_sets = {str(k): str(v) for k, v in (label_sets or {}).items() if v}
         self.weight: str | None = None
         variable_labels = variable_labels or {}
         value_labels = value_labels or {}
@@ -161,6 +162,80 @@ class Dataset:
         d["view"] = "groups" if v.name in self.grouped else ("summary" if v.kind == "numeric" else "table")
         d["groups"] = self.groupings.get(v.name)
         return d
+
+    # ---- start page: what is in the file, and one variable's codebook ---------------------
+    def overview(self) -> dict:
+        """Facts about the file for the start page. Every number is counted from the data."""
+        cols = self.columns
+        n = self.n_rows
+        kinds = {k: 0 for k in KIND_NAMES}
+        for c in cols:
+            kinds[self.variables[c].kind] += 1
+        missing = [(c, self.variables[c].n_missing) for c in cols]
+        cells = n * len(cols)
+        empty = [c for c, m in missing if n and m == n]
+        constant = [c for c in cols if self.variables[c].n_unique == 1 and self.variables[c].n_missing == 0]
+        most = sorted([(c, m) for c, m in missing if 0 < m < n], key=lambda t: (-t[1], cols.index(t[0])))[:5]
+        return {
+            "kinds": kinds,
+            "with_label": sum(1 for c in cols if self.variables[c].label),
+            "with_value_labels": sum(1 for c in cols if self.variables[c].value_labels),
+            "complete_vars": sum(1 for _, m in missing if m == 0),
+            "answered_pct": (100.0 * (cells - sum(m for _, m in missing)) / cells) if cells else None,
+            "empty": empty[:20], "n_empty": len(empty),
+            "constant": constant[:20], "n_constant": len(constant),
+            "most_missing": [{"name": c, "title": self.variables[c].title, "n_missing": m,
+                              "pct": 100.0 * m / n} for c, m in most],
+        }
+
+    def codebook(self, name: str, limit: int = 60) -> dict:
+        """One variable described like Stata's codebook: type, label set, valid/missing, and its
+        codes with how many rows have each (not weighted: this describes the file itself)."""
+        v = self.var(name)
+        s = self.df[name]
+        n = self.n_rows
+        valid = int(s.notna().sum())
+        out = {"name": v.name, "label": v.label, "title": v.title, "kind": v.kind,
+               "kind_name": KIND_NAMES[v.kind], "dtype": str(s.dtype), "n": n,
+               "valid": valid, "missing": n - valid, "n_unique": v.n_unique,
+               "label_set": self.label_sets.get(name, ""), "n_value_labels": len(v.value_labels),
+               "binary": v.counted is not None, "amounts": v.amounts}
+        if v.kind == "numeric":
+            x = self.numbers(name).dropna()
+            if len(x):
+                out["stats"] = {"mean": float(x.mean()), "sd": float(x.std()) if len(x) > 1 else None,
+                                "min": float(x.min()), "median": float(x.median()), "max": float(x.max())}
+            if v.special_codes:
+                raw = pd.to_numeric(s, errors="coerce")
+                out["special"] = [{"code": format_value(k), "label": t, "n": int((raw == float(k)).sum())}
+                                  for k, t in v.special_codes.items()]
+            return out
+        if v.kind == "date":
+            d = pd.to_datetime(s, errors="coerce").dropna()
+            if len(d):
+                out["first"], out["last"] = format_value(d.min()), format_value(d.max())
+        keys = self.keys(name)
+        counts = keys.value_counts()
+        cats = self.categories(name)
+        if v.kind == "text" or len(cats) > limit:
+            if valid and v.n_unique == valid:
+                out["all_unique"] = True  # an ID or free text: listing values tells nothing
+                return out
+            top = counts.head(10)
+            labels = dict((_label_key(x), t) for x, t in cats)
+            out["top"] = [{"code": "", "label": labels.get(k, format_value(k)), "n": int(c),
+                           "pct": 100.0 * c / valid if valid else None} for k, c in top.items()]
+            out["codes_shown"] = len(top)
+            return out
+        out["codes"] = []
+        for x, text in cats:
+            k = _label_key(x)
+            c = int(counts.get(k, 0))
+            code = format_value(x)
+            labelled = bool(v.value_labels) and k in v.value_labels
+            out["codes"].append({"code": code, "label": text if labelled else "", "n": c,
+                                 "pct": 100.0 * c / valid if valid else None})
+        return out
 
     # ---- showing a numeric variable as a full table, a summary, or ranges -----------------
     def set_view(self, name: str, mode: str):
@@ -248,8 +323,9 @@ class Dataset:
             raise DataError("Choose at least two variables to combine.")
         bad = [self.variables[m].title for m in members if self.variables[m].counted is None]
         if bad:
-            raise DataError("These variables are not yes/no (selected / not selected) answers: "
-                            + ", ".join(f"“{b}”" for b in bad[:5]))
+            raise DataError("Each option of a multiple-response question needs exactly two values, "
+                            "ticked or not, such as 1/0 or Yes/No. Not like that: "
+                            + ", ".join(f"“{b}”" for b in bad[:5]) + ("…" if len(bad) > 5 else "") + ".")
         if not stem:  # q8_5_1, q8_5_2 … -> q8_5: names the set and finds the question's label
             common = members[0]
             for m in members[1:]:
@@ -491,7 +567,8 @@ def _load_readstat(path: Path, ext: str, name: str) -> Dataset:
     labels = dict(zip(meta.column_names, meta.column_labels or [None] * len(meta.column_names)))
     value_labels = dict(getattr(meta, "variable_value_labels", {}) or {})
     return Dataset(df, name, str(path), variable_labels=labels, value_labels=value_labels,
-                   file_label=getattr(meta, "file_label", "") or "")
+                   file_label=getattr(meta, "file_label", "") or "",
+                   label_sets=dict(getattr(meta, "variable_to_label", {}) or {}))
 
 
 def _read_text_table(path: Path, ext: str) -> pd.DataFrame:
