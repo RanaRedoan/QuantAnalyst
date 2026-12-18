@@ -1,3 +1,11 @@
+## QuantAnalyst 1.7.3
+
+- Codebook: choosing a variable opens a searchable list inside the codebook box (type to filter, arrow keys + Enter)
+- Start page: the "Labelled" line is left out when a file has no labels
+- Light or dark theme now follows Windows by default; you can still choose one in View › Theme
+
+Download `QuantAnalyst-Setup-1.7.3.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.7.2
 
 - New start page: an overview of your file (types, labels, missing values, things worth checking) and a codebook for any variable
