@@ -82,7 +82,7 @@ function toast(msg, kind = "", action) {
     el.appendChild(b);
   }
   $("#toasts").appendChild(el);
-  setTimeout(() => el.remove(), kind === "error" ? 7000 : 4500);
+  setTimeout(() => el.remove(), kind === "error" || kind === "notice" ? Math.max(7000, msg.length * 70) : 4500);
 }
 const fail = (e) => toast(e.message || String(e), "error");
 const status = (text) => { $("#status").textContent = text || "Ready"; };
@@ -529,7 +529,7 @@ async function restoreUi(proj, warnings) {
     try { S.models.push((await api("/api/regression", spec)).result); } catch (e) { /* no longer fits the data */ }
   }
   toast(`Opened project: ${S.ds.name}${S.rows.length ? `, ${plural(S.rows.length, "table")}` : ""}.`);
-  (warnings || []).forEach((w) => toast(w, "error"));
+  (warnings || []).forEach((w) => toast(w, "notice"));
   render(); renderMenubar();
   if (S.view === "analyze" && (S.rows.length || S.models.length)) rebuild();
 }
@@ -586,7 +586,7 @@ async function closeData() {
 function setDataset(ds, fresh, quiet) {
   S.ds = ds;
   if (fresh) {
-    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", flags: {}, chartOpen: {}, chartType: {} });
+    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", flags: {}, chartOpen: {}, chartType: {}, cbVar: null });
     S.checked = new Set(); S.expanded = new Set(); S.anchor = null;
     gridCache.clear();
     if (!quiet) toast(`Opened ${ds.name}: ${plural(ds.n_rows, "row")}, ${plural(ds.n_cols, "variable")}.`);
@@ -818,7 +818,7 @@ function renderVarList() {
     const active = analyze ? inRows || inCols : S.selected === v.name;
     const badge = analyze ? (inRows ? '<span class="vbadge">R</span>' : inCols ? '<span class="vbadge col">C</span>' : "") : "";
     return `
-    <div class="vrow ${it.child ? "child" : ""} ${active ? "active" : ""} ${on ? "checked" : ""}" tabindex="0" draggable="true" data-var="${esc(v.name)}" ${it.source && analyze ? `data-set="${esc(it.set)}"` : ""} title="${esc(v.name)}${v.label ? ": " + esc(v.label) : ""} · ${it.source ? "the answers as one text (e.g. “1 3 5”)" : esc(v.kind_name)}${v.binary ? " · yes/no" : ""}">
+    <div class="vrow ${it.child ? "child" : ""} ${active ? "active" : ""} ${on ? "checked" : ""}" tabindex="0" draggable="true" data-var="${esc(v.name)}" ${it.source && analyze ? `data-set="${esc(it.set)}"` : ""} title="${esc(v.name)}${v.label ? ": " + esc(v.label) : ""} · ${it.source ? "the answers as one text (e.g. “1 3 5”)" : esc(v.kind_name)}${v.binary ? " · option variable (1/0 or Yes/No)" : ""}">
       <input type="checkbox" data-tick ${on ? "checked" : ""}>
       <span class="vicon k-${v.kind}">${ICON[v.kind]}</span>
       <span class="vn">${esc(v.name)}</span>
@@ -894,8 +894,17 @@ function renderSelbar() {
   $("#sel-split") && ($("#sel-split").onclick = () => makeSplit(vars[0].name));
   $("#sel-mr") && ($("#sel-mr").onclick = () => {
     const notBin = names.filter((n) => isMR(n) || !varByName(n).binary);
-    if (notBin.length) return toast(`Only yes/no variables can be combined. Not yes/no: ${notBin.slice(0, 4).join(", ")}${notBin.length > 4 ? "…" : ""}`, "error");
-    if (bins.length < 2) return toast("Tick at least two yes/no variables to combine.", "error");
+    if (notBin.length) {
+      const list = notBin.slice(0, 5).join(", ") + (notBin.length > 5 ? ` and ${notBin.length - 5} more` : "");
+      const these = notBin.length === 1 ? `${list} is not an option variable` : `${list} are not option variables`;
+      const rest = bins.length;
+      const msg = `${these}. Each option of a multiple-response question needs exactly two values, ticked or not, such as 1/0 or Yes/No.`;
+      const untick = () => { notBin.forEach((n) => S.checked.delete(n)); renderVarList(); renderMenubar(); };
+      return toast(msg, "notice", rest >= 2
+        ? { label: `Combine the other ${rest}`, run: () => { untick(); combineDialog(bins.map((v) => v.name)); } }
+        : { label: notBin.length === 1 ? "Untick it" : "Untick them", run: untick });
+    }
+    if (bins.length < 2) return toast("Tick at least two option variables (1/0 or Yes/No) to combine.", "notice");
     combineDialog(bins.map((v) => v.name));
   });
 }
@@ -904,7 +913,7 @@ function addChecked(which) {
   let names = [...S.checked].filter((n) => varByName(n) || mrByName(n));
   if (which === "cols") {
     const mr = names.filter(isMR);
-    if (mr.length) toast("Multiple-response questions can only go in Rows; they were left out.", "error");
+    if (mr.length) toast("Multiple-response questions go in Rows only, so they were not added to Columns.", "notice");
     names = names.filter((n) => !isMR(n));
   }
   const other = which === "rows" ? "cols" : "rows";
@@ -988,7 +997,7 @@ async function makeSet(members, title, parent = "") {
 function combineDialog(members) {
   const vars = members.map(varByName);
   modal(dlg("Combine as multiple response", `
-    <p>Use this when these ${members.length} yes/no variables are the options of one “select all that apply” question. You get one table, like Stata's mrtab: how many people chose each option.</p>
+    <p>Use this when these ${members.length} variables (each 1/0 or Yes/No) are the options of one “select all that apply” question. You get one table, like Stata's mrtab: how many people chose each option.</p>
     ${parentFieldHTML(members, guessParent(members))}
     <div class="field"><label for="mr-title">Question</label>
       <input id="mr-title" class="input" placeholder="e.g. Which keyboards do you use?"></div>
@@ -1020,12 +1029,12 @@ function mrDialog(tab = "dummies") {
     if (tab === "dummies") {
       const q = filter.trim().toLowerCase();
       const shown = bins.filter((v) => !q || v.name.toLowerCase().includes(q) || v.label.toLowerCase().includes(q));
-      return `<p>Tick the yes/no (0/1) variables that are the options of one select-all question. Tip: type the question's stem, e.g. <span class="mono">q8_5</span>, then tick all shown.</p>
-        <div style="display:flex;gap:6px;align-items:center"><div class="search" style="flex:1">${ICON.search}<input id="mr-filter" placeholder="Filter yes/no variables" value="${esc(filter)}" spellcheck="false"></div>
+      return `<p>Tick the option variables (1/0 or Yes/No, one per answer) of one select-all question. Tip: type the question's stem, e.g. <span class="mono">q8_5</span>, then tick all shown.</p>
+        <div style="display:flex;gap:6px;align-items:center"><div class="search" style="flex:1">${ICON.search}<input id="mr-filter" placeholder="Filter option variables" value="${esc(filter)}" spellcheck="false"></div>
           <label class="check"><input type="checkbox" id="mr-all" ${shown.length && shown.every((v) => picked.has(v.name)) ? "checked" : ""}>Tick all shown</label></div>
         <div class="pick-list" id="mr-list">${shown.length ? shown.map((v) => `
           <label class="pick ${picked.has(v.name) ? "on" : ""}"><input type="checkbox" data-pick="${esc(v.name)}" ${picked.has(v.name) ? "checked" : ""}><span class="vn">${esc(v.name)}</span><span class="vl">${esc(v.label)}</span></label>`).join("")
-          : `<div class="empty-list">${bins.length ? "No yes/no variable matches." : "This file has no yes/no (0/1) variables."}</div>`}</div>
+          : `<div class="empty-list">${bins.length ? "No option variable matches." : "This file has no variables with just two values such as 1/0 or Yes/No."}</div>`}</div>
         ${parentFieldHTML(ordered(), pstate.parent)}
         <div class="field"><label for="mr-title">Question</label><input id="mr-title" class="input" placeholder="e.g. Sources of income (select all that apply)"></div>`;
     }
@@ -1088,7 +1097,7 @@ function mrDialog(tab = "dummies") {
       try {
         if (tab === "split") { if (!source) return; closeModal(); await makeSplit(source, title); return; }
         const members = S.ds.variables.map((v) => v.name).filter((n) => picked.has(n)); // file order
-        if (members.length < 2) return toast("Tick at least two variables.", "error");
+        if (members.length < 2) return toast("Tick at least two options to make a question.", "notice");
         await makeSet(members, title, pstate.parent); closeModal();
       } catch (e) { fail(e); }
     });
@@ -1097,7 +1106,7 @@ function mrDialog(tab = "dummies") {
 }
 
 function toggleIn(which, name) {
-  if (which === "cols" && isMR(name)) return toast("A multiple-response question can only go in Rows.", "error");
+  if (which === "cols" && isMR(name)) return toast("A multiple-response question goes in Rows only: each of its options becomes a row.", "notice");
   const other = which === "rows" ? "cols" : "rows";
   const list = S[which];
   if (list.includes(name)) S[which] = list.filter((n) => n !== name);
@@ -1362,7 +1371,7 @@ function wireBuilder() {
       if (!names.length) return;
       e.preventDefault(); e.stopPropagation();
       const to = z.dataset.zone, other = to === "rows" ? "cols" : "rows";
-      if (to === "cols" && names.some(isMR)) { toast("A multiple-response question can only go in Rows.", "error"); names = names.filter((n) => !isMR(n)); }
+      if (to === "cols" && names.some(isMR)) { toast("A multiple-response question goes in Rows only: each of its options becomes a row.", "notice"); names = names.filter((n) => !isMR(n)); }
       S[other] = S[other].filter((n) => !names.includes(n));
       S[to] = [...S[to], ...names.filter((n) => !S[to].includes(n))];
       if (names.length > 1) S.checked.clear();
@@ -1424,22 +1433,132 @@ function renderResults() {
   wireCards(area);
 }
 
+// ---------------------------------------------------------------- start page: dataset overview + codebook
+// Everything here is counted from the open file; nothing is a made-up example.
 function guideHTML() {
-  const vars = S.ds.variables;
-  const cats = vars.filter((v) => v.kind === "categorical" && !v.binary);
-  const nums = vars.filter((v) => v.kind === "numeric" && v.name !== S.ds.weight);
-  const ex = [];
-  if (cats[0]) ex.push({ t: "See how answers are spread", d: "Click any variable to get a frequency table with a chart.", rows: [cats[0].name], cols: [], label: `Try: ${cats[0].title}` });
-  if (cats.length > 1) ex.push({ t: "Compare groups", d: "Put one variable in Rows and another in Columns for a crosstab, with a test to see if they are related.", rows: [cats[cats.length > 2 ? 2 : 1].name], cols: [cats[cats.length > 2 ? 1 : 0].name], label: `Try: ${cats[cats.length > 2 ? 2 : 1].title} by ${cats[cats.length > 2 ? 1 : 0].title}` });
-  if (nums[0] && cats[0]) ex.push({ t: "Compare averages", d: "Put a number like age or income in Rows and a group in Columns to compare averages.", rows: [nums[nums.length > 2 ? 2 : 0].name], cols: [cats[0].name], label: `Try: ${nums[nums.length > 2 ? 2 : 0].title} by ${cats[0].title}` });
-  GUIDE_EX = ex;
-  return `<div class="guide">${ex.map((e, i) => `<div class="tip"><b>${esc(e.t)}</b><span>${esc(e.d)}</span><br><button class="link ex" data-ex="${i}">${esc(e.label)} ${ICON.arrow}</button></div>`).join("")}</div>`;
+  return `<div class="start" id="start">
+    <section class="card start-ov" id="start-ov"><div class="card-head"><h3>Dataset</h3></div>
+      <div class="loading"><span class="spinner"></span>Reading the file…</div></section>
+    <section class="card start-cb" id="start-cb"><div class="card-head"><h3>Codebook</h3></div>
+      <div class="loading"><span class="spinner"></span>Loading…</div></section>
+  </div>`;
 }
-let GUIDE_EX = [];
-function wireGuide() {
-  document.querySelectorAll("[data-ex]").forEach((b) => b.onclick = () => {
-    const e = GUIDE_EX[+b.dataset.ex]; S.rows = e.rows; S.cols = e.cols; rebuild();
-  });
+
+function cbDefault() {
+  const vars = S.ds.variables;
+  if (S.cbVar && varByName(S.cbVar)) return S.cbVar;
+  if (S.selected && varByName(S.selected)) return S.selected;
+  const pick = vars.find((v) => v.kind === "categorical" && v.has_value_labels && !v.binary)
+    || vars.find((v) => v.kind === "categorical") || vars[0];
+  return pick && pick.name;
+}
+
+async function wireGuide() {
+  fitStart();
+  const ds = S.ds;
+  let ov;
+  try { ov = await api("/api/overview"); } catch (e) { fail(e); return; }
+  const box = $("#start-ov");
+  if (!box || S.ds !== ds) return;
+  const k = ov.kinds;
+  const nv = ds.n_cols;
+  const ext = (ds.name.match(/\.(\w+)(?:\s|$)/) || [])[1];
+  const fmt = { dta: "Stata", sav: "SPSS", zsav: "SPSS", por: "SPSS", sas7bdat: "SAS", xpt: "SAS", xlsx: "Excel", xls: "Excel", xlsm: "Excel", csv: "CSV", tsv: "TSV", txt: "Text", json: "JSON", ods: "OpenDocument" }[(ext || "").toLowerCase()];
+  const vlink = (name, text) => `<button class="link vlink" data-cb="${esc(name)}" title="Show in the codebook">${esc(text ?? name)}</button>`;
+  const names = (list, n) => list.slice(0, 6).map((x) => vlink(x)).join(", ") + (n > 6 ? ` and ${nf0.format(n - 6)} more` : "");
+  const types = [["categorical", "Categories"], ["numeric", "Numbers"], ["text", "Text"], ["date", "Date"]]
+    .filter(([key]) => k[key]).map(([key, t]) => `<span class="kind"><span class="vicon k-${key}">${ICON[key]}</span>${t} <b>${nf0.format(k[key])}</b></span>`).join("");
+  const mr = ds.mr_sets.length;
+  const checks = [];
+  if (ov.n_empty) checks.push(`<li><b>${plural(ov.n_empty, "variable")}</b> ${ov.n_empty === 1 ? "has" : "have"} no answers at all: ${names(ov.empty, ov.n_empty)}</li>`);
+  if (ov.n_constant) checks.push(`<li><b>${plural(ov.n_constant, "variable")}</b> ${ov.n_constant === 1 ? "has" : "have"} the same value in every row: ${names(ov.constant, ov.n_constant)}</li>`);
+  box.innerHTML = `
+    <div class="card-head"><h3>Dataset</h3><span class="sub" title="${esc(ds.path || ds.name)}">${esc(ds.name)}${fmt ? ` · ${fmt}` : ""}${ds.file_label ? ` · ${esc(ds.file_label)}` : ""}</span></div>
+    <div class="ov-body">
+      <div class="ov-stats">
+        <div><b>${nf0.format(ds.n_rows)}</b><span>observations</span></div>
+        <div><b>${nf0.format(nv)}</b><span>variables</span></div>
+        <div><b>${ov.answered_pct === null ? "–" : fmtP(ov.answered_pct)}</b><span>of cells answered</span></div>
+      </div>
+      <div class="kinds">${types}</div>
+      <table class="props ov-props">
+        <tr><td>Labelled</td><td>${nf0.format(ov.with_label)} of ${nf0.format(nv)}${ov.with_value_labels ? ` · ${nf0.format(ov.with_value_labels)} with value labels` : " · no value labels"}</td></tr>
+        <tr><td>No missing values</td><td>${plural(ov.complete_vars, "variable")}</td></tr>
+        <tr><td>Weight</td><td>${ds.weight ? `<span class="mono">${esc(ds.weight)}</span>` : `<span class="muted">None</span>`}</td></tr>
+        ${mr ? `<tr><td>Multiple response</td><td>${plural(mr, "question")}</td></tr>` : ""}
+      </table>
+      ${ov.most_missing.length ? `<h4 class="ov-h" title="Questions skipped by design (skip patterns) are often the reason">Most missing <span>% of the ${nf0.format(ds.n_rows)} rows with no answer</span></h4>
+        <div class="miss-list">${ov.most_missing.map((m) => `<button class="miss-row" data-cb="${esc(m.name)}" title="${esc(m.title)}: ${nf0.format(m.n_missing)} missing. Show in the codebook">
+          <span class="mono">${esc(m.name)}</span><span class="miss-track"><span style="width:${m.pct}%"></span></span><span class="miss-val">${fmtP(m.pct)}</span></button>`).join("")}</div>` : `<h4 class="ov-h">Missing values</h4><p class="hint">Every variable is answered in every row.</p>`}
+      ${checks.length ? `<h4 class="ov-h">Worth checking</h4><ul class="ov-checks">${checks.join("")}</ul>` : ""}
+    </div>`;
+  box.querySelectorAll("[data-cb]").forEach((b) => b.onclick = () => showCodebook(b.dataset.cb));
+  showCodebook(cbDefault());
+}
+
+function fitStart() {
+  const el = $("#start"), main = $("#main");
+  if (!el || !main) return;
+  const top = el.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
+  el.style.height = Math.max(300, main.clientHeight - top - 12) + "px";
+}
+window.addEventListener("resize", fitStart);
+
+async function showCodebook(name) {
+  const box = $("#start-cb");
+  if (!box || !name) return;
+  S.cbVar = name;
+  const vars = S.ds.variables;
+  const i = vars.findIndex((v) => v.name === name);
+  let c;
+  try { c = await api(`/api/codebook/${encodeURIComponent(name)}`); } catch (e) { fail(e); return; }
+  if (!$("#start-cb") || S.cbVar !== name) return;
+  const pct = (x, n) => (n ? fmtP((100 * x) / n) : "–");
+  const rows = c.codes || c.top || [];
+  const max = Math.max(1, ...rows.map((r) => r.n));
+  let body = "";
+  if (c.stats) {
+    const st = c.stats;
+    body = `<table class="props cb-stats">${[["Mean", st.mean], ["Std. deviation", st.sd], ["Minimum", st.min], ["Median", st.median], ["Maximum", st.max]]
+      .map(([t, x]) => `<tr><td>${t}</td><td>${fmtStat(x, "")}</td></tr>`).join("")}</table>
+      ${c.special && c.special.length ? `<h4 class="ov-h">Special codes <span>left out of the numbers above</span></h4><table class="cb-codes"><tbody>${c.special.map((r) => `<tr><td class="mono">${esc(r.code)}</td><td>${esc(r.label)}</td><td class="n">${nf0.format(r.n)}</td><td></td></tr>`).join("")}</tbody></table>` : ""}`;
+  } else if (c.all_unique) {
+    body = `<p class="hint">Every answered row has a different value (${nf0.format(c.valid)} distinct), as in an ID or free text, so there is nothing to count.</p>`;
+  } else if (rows.length) {
+    body = `${c.top ? `<p class="hint cb-note">${nf0.format(c.n_unique)} distinct answers; the ${rows.length} most common are shown.</p>` : ""}
+      <table class="cb-codes"><thead><tr>${c.codes ? "<th>Code</th>" : ""}<th>${c.codes && c.n_value_labels ? "Label" : "Value"}</th><th class="n">N</th><th class="n">% of valid</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr>${c.codes ? `<td class="mono">${esc(r.code)}</td>` : ""}<td>${c.codes && c.n_value_labels ? (r.label ? esc(r.label) : `<span class="muted">no label</span>`) : esc(r.label || r.code)}</td>
+        <td class="n">${nf0.format(r.n)}</td><td class="n pc"><span class="cb-bar" style="width:${(100 * r.n) / max}%"></span><span>${r.pct === null ? "–" : fmtP(r.pct)}</span></td></tr>`).join("")}
+      </tbody></table>`;
+  } else body = `<p class="hint">No answers.</p>`;
+  const labelSet = c.n_value_labels ? `${c.label_set ? `<span class="mono">${esc(c.label_set)}</span> · ` : ""}${plural(c.n_value_labels, "label")}` : `<span class="muted">None</span>`;
+  box.innerHTML = `
+    <div class="card-head"><h3>Codebook</h3>
+      <div class="tools">
+        <button class="icon-btn" id="cb-prev" title="Previous variable" ${i <= 0 ? "disabled" : ""}><svg class="i" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+        <select class="select" id="cb-var" title="Variable to describe">${vars.map((v) => `<option value="${esc(v.name)}" ${v.name === name ? "selected" : ""}>${esc(v.name)}${v.label ? " · " + esc(v.label.length > 50 ? v.label.slice(0, 50) + "…" : v.label) : ""}</option>`).join("")}</select>
+        <button class="icon-btn" id="cb-next" title="Next variable" ${i >= vars.length - 1 ? "disabled" : ""}><svg class="i" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
+      </div></div>
+    <div class="cb-head"><span class="vicon k-${c.kind}">${ICON[c.kind]}</span>
+      <div class="cb-title"><b title="${esc(c.title)}">${esc(c.title)}</b><span class="mono muted">${esc(c.name)}</span></div></div>
+    <div class="cb-facts">
+      <div><span>Type</span><b>${esc(c.kind_name)}${c.binary ? " · two values" : ""}</b></div>
+      <div><span>Storage</span><b class="mono">${esc(c.dtype)}</b></div>
+      <div><span>Value labels</span><b>${labelSet}</b></div>
+      <div><span>Valid</span><b>${nf0.format(c.valid)} <em>${pct(c.valid, c.n)}</em></b></div>
+      <div><span>Missing</span><b>${nf0.format(c.missing)} <em>${pct(c.missing, c.n)}</em></b></div>
+      <div><span>Distinct values</span><b>${nf0.format(c.n_unique)}</b></div>
+    </div>
+    <div class="cb-body">${body}</div>
+    <div class="cb-foot">${c.kind === "date" && c.first ? `<span class="muted">${esc(c.first)} to ${esc(c.last)}</span>` : S.ds.weight ? `<span class="muted">Counts are not weighted.</span>` : ""}
+      <span class="spacer"></span>
+      <button class="btn btn-sm" id="cb-rows">Add to rows</button>
+      <button class="btn btn-sm" id="cb-cols">Add to columns</button></div>`;
+  $("#cb-var").onchange = (e) => showCodebook(e.target.value);
+  $("#cb-prev").onclick = () => i > 0 && showCodebook(vars[i - 1].name);
+  $("#cb-next").onclick = () => i < vars.length - 1 && showCodebook(vars[i + 1].name);
+  $("#cb-rows").onclick = () => toggleIn("rows", name);
+  $("#cb-cols").onclick = () => toggleIn("cols", name);
 }
 
 // ---------------------------------------------------------------- one result card
@@ -1521,14 +1640,25 @@ function tableHTML(t) {
   const heat = PREFS.heat && counts && (t.kind === "crosstab" || t.kind === "mr") && t.col_vars.length && S.display !== "n";
   const header = t.header.filter((row) => row.some((c) => c.text));
   const needSub = counts && (per === 2 || !t.col_vars.length);
+  // Nested columns (District › Date): each outer category gets a rule under its name that spans
+  // its own columns, and a thin line separates it from the next one, so it is clear which inner
+  // columns belong to which outer category. In the app only; the Excel export is unchanged.
+  const nestedCols = t.nested && t.col_vars.length > 1;
+  const isParentRow = (row, li) => nestedCols && li < header.length - 1 && !row.some((c) => c.var);
+  header.forEach((row, li) => {
+    if (!isParentRow(row, li)) return;
+    let pos = 0;
+    row.slice(1).forEach((c) => { if (pos > 0 && !c.total) gstart[pos] = true; pos += c.span; });
+  });
   let h = "<thead>";
   header.forEach((row, li) => {
     const last = li === header.length - 1 && !needSub;
-    h += "<tr>";
+    const parentRow = isParentRow(row, li);
+    h += `<tr${parentRow ? ' class="parents"' : ""}>`;
     h += `<th class="stub">${last ? esc(t.stub) : ""}</th>`;
     let pos = 0;
     row.slice(1).forEach((c) => {
-      const cls = [c.var ? "varh" : "", gstart[pos] ? "gstart" : ""].join(" ");
+      const cls = [c.var ? "varh" : "", gstart[pos] ? "gstart" : "", parentRow && c.text && !c.total ? "parent" : ""].join(" ");
       h += `<th colspan="${c.span * per}" class="${cls}">${esc(c.text)}</th>`;
       pos += c.span;
     });
@@ -1957,7 +2087,7 @@ function suggestRanges(lo, hi, whole, k) {
 async function groupsDialog(name) {
   let v;
   try { v = await api(`/api/variable/${encodeURIComponent(name)}`); } catch (e) { return fail(e); }
-  if (!v.range) return toast("This variable has no numbers to group.", "error");
+  if (!v.range) return toast("This variable has no numbers, so there is nothing to group into ranges.", "notice");
   const [lo, hi] = v.range;
   let rows = (v.groups || []).map((g) => ({ ...g, auto: g.label === `${g.min} to ${g.max}` }));
   if (!rows.length) rows = suggestRanges(lo, hi, v.whole, 4);
@@ -2037,7 +2167,7 @@ function tableText(t) {
   return lines.join("\n");
 }
 async function copyTables(list) {
-  if (!list.length) return toast("There are no tables to copy.", "error");
+  if (!list.length) return toast("No tables to copy yet. Make a table first, or tick “Include in export” on one.", "notice");
   const text = list.map(tableText).join("\n\n");
   try { await navigator.clipboard.writeText(text); }
   catch (e) {
@@ -2050,7 +2180,7 @@ async function copyTables(list) {
 // ---------------------------------------------------------------- export
 function exportDialog() {
   const list = S.results.filter((t) => t.kind !== "error" && flagsOf(t).table);
-  if (!list.length) return toast("There are no tables to export.", "error");
+  if (!list.length) return toast("No tables to export yet. Make a table first, or tick “Include in export” on one.", "notice");
   let layout = "sheets";
   const shown = { both: "Counts and percentages", n: "Counts only", pct: "Percentages only" }[S.display];
   const nRead = list.filter((t) => flagsOf(t).reading && (t.interpretation || []).length).length;
@@ -2134,7 +2264,7 @@ function guideDialog() {
       <li><b>Data editor</b> shows the data like Stata's browser. Click a column or a variable for its properties.</li>
       <li><b>Tables</b>: click a variable to put it in Rows. Use “Col” to split tables by it. Tick several variables (or Ctrl/Shift+click) and use the buttons under the list.</li>
       <li><b>Nested columns</b> follow the order in the Columns box: the first is the outer one. Drag a chip onto another to reorder.</li>
-      <li><b>Select-all questions</b>: tick the yes/no variables (filter by the question's stem, then tick all shown) and choose “Combine as multiple response”. For one variable with codes like “1 3 5”, use “Split codes”.</li>
+      <li><b>Select-all questions</b>: tick the option variables (1/0 or Yes/No) (filter by the question's stem, then tick all shown) and choose “Combine as multiple response”. For one variable with codes like “1 3 5”, use “Split codes”.</li>
       <li><b>Charts</b>: click “Chart” on a table to open its recommended chart (Graphics › Open all charts opens every one).</li>
       <li><b>Export</b>: on each table choose table, chart or table + chart; explanations and test results have their own “Include in export” box.</li>
       <li><b>Save project</b> (Ctrl+S) to stop and carry on later from the same place.</li>
@@ -2228,8 +2358,8 @@ function regressionDialog(spec = null, replace = -1) {
       draw(m); loadInfo(m);
       $("#rg-out .pick.on", m)?.scrollIntoView({ block: "center" });
       $("#rg-run", m).onclick = async () => {
-        if (!st.outcome) return toast("Choose the outcome first.", "error");
-        if (!st.picked.size) return toast("Tick at least one variable that may explain the outcome.", "error");
+        if (!st.outcome) return toast("Choose the outcome first: the thing you want to explain.", "notice");
+        if (!st.picked.size) return toast("Tick at least one variable that may explain the outcome.", "notice");
         const order = S.ds.variables.map((v) => v.name).filter((n) => st.picked.has(n));
         const body = { outcome: st.outcome, predictors: order, event: st.info?.model === "logistic" ? (st.event || st.info.event) : null,
           references: spec?.references || {} };

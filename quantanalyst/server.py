@@ -241,6 +241,14 @@ def create_app(state: State | None = None) -> Flask:
                            for r in t["rows"] if r["type"] == "cat"][:12]
         return jsonify(info)
 
+    @app.get("/api/overview")
+    def overview():
+        return jsonify(ds().overview())
+
+    @app.get("/api/codebook/<path:name>")
+    def codebook(name):
+        return jsonify(ds().codebook(name))
+
     @app.post("/api/variable/<path:name>/kind")
     def set_kind(name):
         d = ds()
