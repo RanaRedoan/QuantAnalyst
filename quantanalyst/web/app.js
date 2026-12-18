@@ -27,8 +27,10 @@ const S = {
   panes: { sidebar: true, drawer: true },
 };
 
-const PREF_DEFAULTS = { theme: "light", fs: 12, decimals: 1, charts: false, chartsExport: false, heat: true };
+const PREF_DEFAULTS = { theme: "system", themeChosen: false, fs: 12, decimals: 1, charts: false, chartsExport: false, heat: true };
 const PREFS = Object.assign({}, PREF_DEFAULTS, JSON.parse(localStorage.getItem("qa-prefs") || "{}"));
+// The theme follows Windows (light or dark) until the user picks one; versions before 1.7.3 saved "light" without asking.
+if (!PREFS.themeChosen) PREFS.theme = "system";
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -119,6 +121,7 @@ function applyPrefs() {
 }
 function setPref(key, value) {
   PREFS[key] = value;
+  if (key === "theme") PREFS.themeChosen = true;
   savePrefs(); applyPrefs();
   if (S.ds) render(); else renderWelcome();
   renderMenubar();
@@ -2291,7 +2294,7 @@ function prefsDialog() {
       const b = e.target.closest("button"); if (!b) return;
       p[key] = num ? +b.dataset.v : b.dataset.v;
       $(id, m).querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
-      if (key === "theme") { PREFS.theme = p.theme; applyPrefs(); }
+      if (key === "theme") { p.themeChosen = true; PREFS.theme = p.theme; applyPrefs(); }
     };
     seg("#pf-theme", "theme"); seg("#pf-dec", "decimals", true);
     $("#pf-fs", m).oninput = (e) => { p.fs = +e.target.value; $("#pf-fs-v", m).textContent = p.fs + "px"; PREFS.fs = p.fs; applyPrefs(); };
