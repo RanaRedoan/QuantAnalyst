@@ -77,3 +77,19 @@ def test_overview_and_codebook_count_from_the_data():
     assert "stats" in age and "codes" not in age
     hh = d.codebook("hhid")
     assert hh.get("all_unique") or "top" in hh or "stats" in hh
+
+
+def test_dates_from_excel_and_csv_are_counted(tmp_path):
+    import pandas as pd
+    from quantanalyst.data import load
+    from quantanalyst import tables
+    df = pd.DataFrame({"day": pd.to_datetime(["2026-10-27", "2026-10-27", "2026-10-28"]),
+                       "grp": ["a", "b", "a"]})
+    df.to_excel(tmp_path / "d.xlsx", index=False)
+    df.to_csv(tmp_path / "d.csv", index=False)
+    for f in ("d.xlsx", "d.csv"):
+        d = load(tmp_path / f)
+        assert d.variables["day"].kind == "date"
+        assert [c["n"] for c in d.codebook("day")["codes"]] == [2, 1]
+        t = tables.table(d, "grp", ["day"], False, False)
+        assert sorted(c["n"] for c in t["rows"][-1]["cells"]) == [1, 2, 3]  # each day + total

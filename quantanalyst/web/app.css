@@ -487,6 +487,7 @@ table.qt { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .cb-pick { width: auto; max-width: min(340px, 100%); min-width: 160px; height: 24px; text-align: left; display: inline-flex; align-items: center; cursor: default; }
 .cb-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cb-pop { position: absolute; z-index: 40; top: 36px; left: 8px; right: 8px; bottom: 8px; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--menu-shadow, var(--shadow-lg)); overflow: hidden; }
+.names-are-text .vlink, .names-are-text .miss-row .mono { font-family: inherit; font-size: inherit; }
 .cb-pop .search { margin: 6px; flex: none; }
 .cb-pop-list { flex: 1; min-height: 0; overflow: auto; border-top: 1px solid var(--line-2); padding: 2px 0; }
 .cb-opt { display: grid; grid-template-columns: 16px auto minmax(0, 1fr); align-items: center; gap: 7px; padding: 0 9px; height: var(--row-h); cursor: default; }
