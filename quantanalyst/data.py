@@ -199,7 +199,8 @@ class Dataset:
                "kind_name": KIND_NAMES[v.kind], "dtype": str(s.dtype), "n": n,
                "valid": valid, "missing": n - valid, "n_unique": v.n_unique,
                "label_set": self.label_sets.get(name, ""), "n_value_labels": len(v.value_labels),
-               "binary": v.counted is not None, "amounts": v.amounts}
+               "binary": v.counted is not None, "amounts": v.amounts,
+               "storage": _storage_words(s, v.kind)}
         if v.kind == "numeric":
             x = self.numbers(name).dropna()
             if len(x):
@@ -606,8 +607,17 @@ def _tidy_frame(df: pd.DataFrame) -> pd.DataFrame:
             if s.map(lambda x: isinstance(x, str) or _is_missing(x)).all():
                 s = s.map(lambda x: x.strip() if isinstance(x, str) else x)
                 s = s.replace("", np.nan)
+                # dates written as text (CSV files, text cells): 2026-10-27, 2026-10-27 14:05, …
+                vals = s.dropna()
+                if len(vals) and vals.map(lambda x: bool(_ISO_DATE.match(x))).all():
+                    parsed = pd.to_datetime(s, errors="coerce", format="mixed")
+                    if parsed.notna().sum() == len(vals):
+                        s = parsed
                 df[c] = s
     return df
+
+
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?)?([+-]\d{2}:?\d{2}|Z)?$")
 
 
 # ---- describing variables ----------------------------------------------------------------
@@ -694,7 +704,28 @@ def detect_kind(s: pd.Series, value_labels: dict) -> str:
     return "text"
 
 
+def _storage_words(s: pd.Series, kind: str) -> str:
+    """How the values are stored, in words (pandas names such as float64 mean little to most people)."""
+    if pd.api.types.is_bool_dtype(s):
+        return "True / False"
+    if pd.api.types.is_datetime64_any_dtype(s) or kind == "date":
+        x = s.dropna()
+        if len(x) and pd.api.types.is_datetime64_any_dtype(s):
+            t = pd.to_datetime(x)
+            return "Dates" if ((t.dt.hour == 0) & (t.dt.minute == 0) & (t.dt.second == 0)).all() else "Dates and times"
+        return "Dates"
+    if is_numeric(s):
+        x = pd.to_numeric(s, errors="coerce").dropna()
+        return "Whole numbers" if len(x) == 0 or bool((x % 1 == 0).all()) else "Numbers with decimals"
+    x = s.dropna()
+    if len(x) and x.map(lambda v: isinstance(v, (int, float, np.integer, np.floating))).any():
+        return "Text and numbers mixed"
+    return "Text"
+
+
 def format_value(value) -> str:
+    if isinstance(value, np.datetime64):
+        value = pd.Timestamp(value)
     if _is_missing(value):
         return ""
     if isinstance(value, (bool, np.bool_)):
@@ -727,6 +758,8 @@ def _is_missing(value) -> bool:
 
 def _label_key(value):
     """Turn 1, 1.0 and np.int64(1) into the same key so labels and categories match."""
+    if isinstance(value, np.datetime64):  # pd.unique() of a date column gives these
+        value = pd.Timestamp(value)
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
     if isinstance(value, (int, np.integer)):

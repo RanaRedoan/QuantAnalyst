@@ -1,3 +1,13 @@
+## QuantAnalyst 1.7.4
+
+- Codebook: the question is no longer shown twice for Excel and CSV files
+- Excel and CSV files: the variable list and overview show the full question in the normal font
+- Codebook: the Code column only appears when codes have labels; storage is in words (Whole numbers, Text, Dates)
+- Fixed: date columns from Excel and CSV files were counted as 0 in tables
+- CSV dates such as 2026-10-27 are now read as dates
+
+Download `QuantAnalyst-Setup-1.7.4.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.7.3
 
 - Codebook: choosing a variable opens a searchable list inside the codebook box (type to filter, arrow keys + Enter)

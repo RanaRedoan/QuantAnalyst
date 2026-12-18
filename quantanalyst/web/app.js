@@ -1468,13 +1468,15 @@ async function wireGuide() {
   const ext = (ds.name.match(/\.(\w+)(?:\s|$)/) || [])[1];
   const fmt = { dta: "Stata", sav: "SPSS", zsav: "SPSS", por: "SPSS", sas7bdat: "SAS", xpt: "SAS", xlsx: "Excel", xls: "Excel", xlsm: "Excel", csv: "CSV", tsv: "TSV", txt: "Text", json: "JSON", ods: "OpenDocument" }[(ext || "").toLowerCase()];
   const vlink = (name, text) => `<button class="link vlink" data-cb="${esc(name)}" title="Show in the codebook">${esc(text ?? name)}</button>`;
-  const names = (list, n) => list.slice(0, 6).map((x) => vlink(x)).join(", ") + (n > 6 ? ` and ${nf0.format(n - 6)} more` : "");
+  const shownN = hasLabels() ? 6 : 3;  // Excel/CSV names are whole questions: list fewer
+  const names = (list, n) => list.slice(0, shownN).map((x) => vlink(x)).join(", ") + (n > shownN ? ` and ${nf0.format(n - shownN)} more` : "");
   const types = [["categorical", "Categories"], ["numeric", "Numbers"], ["text", "Text"], ["date", "Date"]]
     .filter(([key]) => k[key]).map(([key, t]) => `<span class="kind"><span class="vicon k-${key}">${ICON[key]}</span>${t} <b>${nf0.format(k[key])}</b></span>`).join("");
   const mr = ds.mr_sets.length;
   const checks = [];
   if (ov.n_empty) checks.push(`<li><b>${plural(ov.n_empty, "variable")}</b> ${ov.n_empty === 1 ? "has" : "have"} no answers at all: ${names(ov.empty, ov.n_empty)}</li>`);
   if (ov.n_constant) checks.push(`<li><b>${plural(ov.n_constant, "variable")}</b> ${ov.n_constant === 1 ? "has" : "have"} the same value in every row: ${names(ov.constant, ov.n_constant)}</li>`);
+  box.classList.toggle("names-are-text", !hasLabels());  // Excel/CSV headers are the questions: not code-like names
   box.innerHTML = `
     <div class="card-head"><h3>Dataset</h3><span class="sub" title="${esc(ds.path || ds.name)}">${esc(ds.name)}${fmt ? ` · ${fmt}` : ""}${ds.file_label ? ` · ${esc(ds.file_label)}` : ""}</span></div>
     <div class="ov-body">
@@ -1516,7 +1518,7 @@ function cbPicker(current) {
   if (old) { old.remove(); return; }
   const vars = S.ds.variables;
   const pop = document.createElement("div");
-  pop.id = "cb-pop"; pop.className = "cb-pop";
+  pop.id = "cb-pop"; pop.className = "cb-pop" + (hasLabels() ? "" : " names-are-text");
   pop.innerHTML = `<div class="search">${ICON.search}<input id="cb-q" placeholder="Filter by name or label" spellcheck="false"></div><div class="cb-pop-list" role="listbox"></div>`;
   card.appendChild(pop);
   const list = $(".cb-pop-list", pop), q = $("#cb-q", pop);
@@ -1553,6 +1555,17 @@ function cbPicker(current) {
   draw(); q.focus();
 }
 
+// pandas storage types in words: "float64" means nothing to most people
+function storageName(dtype) {
+  const d = String(dtype || "");
+  if (/^u?int/i.test(d)) return "Whole numbers";
+  if (/^float/i.test(d)) return "Numbers (decimal)";
+  if (/^bool/i.test(d)) return "True / False";
+  if (/^datetime|^date/i.test(d)) return "Date and time";
+  if (/^(str|string|object|category)/i.test(d)) return "Text";
+  return esc(d);
+}
+
 async function showCodebook(name) {
   const box = $("#start-cb");
   if (!box || !name) return;
@@ -1564,6 +1577,7 @@ async function showCodebook(name) {
   if (!$("#start-cb") || S.cbVar !== name) return;
   const pct = (x, n) => (n ? fmtP((100 * x) / n) : "–");
   const rows = c.codes || c.top || [];
+  const coded = !!(c.codes && c.n_value_labels);
   const max = Math.max(1, ...rows.map((r) => r.n));
   let body = "";
   if (c.stats) {
@@ -1575,8 +1589,8 @@ async function showCodebook(name) {
     body = `<p class="hint">Every answered row has a different value (${nf0.format(c.valid)} distinct), as in an ID or free text, so there is nothing to count.</p>`;
   } else if (rows.length) {
     body = `${c.top ? `<p class="hint cb-note">${nf0.format(c.n_unique)} distinct answers; the ${rows.length} most common are shown.</p>` : ""}
-      <table class="cb-codes"><thead><tr>${c.codes ? "<th>Code</th>" : ""}<th>${c.codes && c.n_value_labels ? "Label" : "Value"}</th><th class="n">N</th><th class="n">% of valid</th></tr></thead><tbody>
-      ${rows.map((r) => `<tr>${c.codes ? `<td class="mono">${esc(r.code)}</td>` : ""}<td>${c.codes && c.n_value_labels ? (r.label ? esc(r.label) : `<span class="muted">no label</span>`) : esc(r.label || r.code)}</td>
+      <table class="cb-codes"><thead><tr>${coded ? "<th>Code</th>" : ""}<th>${coded ? "Label" : "Value"}</th><th class="n">N</th><th class="n">% of valid</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr>${coded ? `<td class="mono">${esc(r.code)}</td>` : ""}<td>${coded ? (r.label ? esc(r.label) : `<span class="muted">no label</span>`) : esc(r.label || r.code)}</td>
         <td class="n">${nf0.format(r.n)}</td><td class="n pc"><span class="cb-bar" style="width:${(100 * r.n) / max}%"></span><span>${r.pct === null ? "–" : fmtP(r.pct)}</span></td></tr>`).join("")}
       </tbody></table>`;
   } else body = `<p class="hint">No answers.</p>`;
@@ -1589,10 +1603,10 @@ async function showCodebook(name) {
         <button class="icon-btn" id="cb-next" title="Next variable" ${i >= vars.length - 1 ? "disabled" : ""}><svg class="i" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
       </div></div>
     <div class="cb-head"><span class="vicon k-${c.kind}">${ICON[c.kind]}</span>
-      <div class="cb-title"><b title="${esc(c.title)}">${esc(c.title)}</b><span class="mono muted">${esc(c.name)}</span></div></div>
+      <div class="cb-title"><b title="${esc(c.title)}">${esc(c.title)}</b>${c.title !== c.name ? `<span class="mono muted">${esc(c.name)}</span>` : ""}</div></div>
     <div class="cb-facts">
       <div><span>Type</span><b>${esc(c.kind_name)}${c.binary ? " · two values" : ""}</b></div>
-      <div><span>Storage</span><b class="mono">${esc(c.dtype)}</b></div>
+      <div><span>Stored as</span><b title="${esc(c.dtype)}">${esc(c.storage || storageName(c.dtype))}</b></div>
       <div><span>Value labels</span><b>${labelSet}</b></div>
       <div><span>Valid</span><b>${nf0.format(c.valid)} <em>${pct(c.valid, c.n)}</em></b></div>
       <div><span>Missing</span><b>${nf0.format(c.missing)} <em>${pct(c.missing, c.n)}</em></b></div>
