@@ -1468,7 +1468,8 @@ async function wireGuide() {
   const ext = (ds.name.match(/\.(\w+)(?:\s|$)/) || [])[1];
   const fmt = { dta: "Stata", sav: "SPSS", zsav: "SPSS", por: "SPSS", sas7bdat: "SAS", xpt: "SAS", xlsx: "Excel", xls: "Excel", xlsm: "Excel", csv: "CSV", tsv: "TSV", txt: "Text", json: "JSON", ods: "OpenDocument" }[(ext || "").toLowerCase()];
   const vlink = (name, text) => `<button class="link vlink" data-cb="${esc(name)}" title="Show in the codebook">${esc(text ?? name)}</button>`;
-  const names = (list, n) => list.slice(0, 6).map((x) => vlink(x)).join(", ") + (n > 6 ? ` and ${nf0.format(n - 6)} more` : "");
+  const shownN = hasLabels() ? 6 : 3;  // Excel/CSV names are whole questions: list fewer
+  const names = (list, n) => list.slice(0, shownN).map((x) => vlink(x)).join(", ") + (n > shownN ? ` and ${nf0.format(n - shownN)} more` : "");
   const types = [["categorical", "Categories"], ["numeric", "Numbers"], ["text", "Text"], ["date", "Date"]]
     .filter(([key]) => k[key]).map(([key, t]) => `<span class="kind"><span class="vicon k-${key}">${ICON[key]}</span>${t} <b>${nf0.format(k[key])}</b></span>`).join("");
   const mr = ds.mr_sets.length;
@@ -1517,7 +1518,7 @@ function cbPicker(current) {
   if (old) { old.remove(); return; }
   const vars = S.ds.variables;
   const pop = document.createElement("div");
-  pop.id = "cb-pop"; pop.className = "cb-pop";
+  pop.id = "cb-pop"; pop.className = "cb-pop" + (hasLabels() ? "" : " names-are-text");
   pop.innerHTML = `<div class="search">${ICON.search}<input id="cb-q" placeholder="Filter by name or label" spellcheck="false"></div><div class="cb-pop-list" role="listbox"></div>`;
   card.appendChild(pop);
   const list = $(".cb-pop-list", pop), q = $("#cb-q", pop);
