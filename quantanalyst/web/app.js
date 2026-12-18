@@ -1482,7 +1482,7 @@ async function wireGuide() {
       </div>
       <div class="kinds">${types}</div>
       <table class="props ov-props">
-        <tr><td>Labelled</td><td>${nf0.format(ov.with_label)} of ${nf0.format(nv)}${ov.with_value_labels ? ` · ${nf0.format(ov.with_value_labels)} with value labels` : " · no value labels"}</td></tr>
+        ${ov.with_label || ov.with_value_labels ? `<tr><td>Labelled</td><td>${nf0.format(ov.with_label)} of ${nf0.format(nv)}${ov.with_value_labels ? ` · ${nf0.format(ov.with_value_labels)} with value labels` : " · no value labels"}</td></tr>` : ""}
         <tr><td>No missing values</td><td>${plural(ov.complete_vars, "variable")}</td></tr>
         <tr><td>Weight</td><td>${ds.weight ? `<span class="mono">${esc(ds.weight)}</span>` : `<span class="muted">None</span>`}</td></tr>
         ${mr ? `<tr><td>Multiple response</td><td>${plural(mr, "question")}</td></tr>` : ""}
@@ -1503,6 +1503,52 @@ function fitStart() {
   el.style.height = Math.max(300, main.clientHeight - top - 12) + "px";
 }
 window.addEventListener("resize", fitStart);
+
+// The codebook's variable list: a searchable list that opens inside the codebook card
+// (a native <select> with hundreds of long labels spills over the whole window).
+function cbPicker(current) {
+  const card = $("#start-cb");
+  if (!card) return;
+  const old = $("#cb-pop");
+  if (old) { old.remove(); return; }
+  const vars = S.ds.variables;
+  const pop = document.createElement("div");
+  pop.id = "cb-pop"; pop.className = "cb-pop";
+  pop.innerHTML = `<div class="search">${ICON.search}<input id="cb-q" placeholder="Filter by name or label" spellcheck="false"></div><div class="cb-pop-list" role="listbox"></div>`;
+  card.appendChild(pop);
+  const list = $(".cb-pop-list", pop), q = $("#cb-q", pop);
+  let shown = [], hot = 0;
+  const draw = () => {
+    const t = q.value.trim().toLowerCase();
+    shown = vars.filter((v) => !t || v.name.toLowerCase().includes(t) || (v.label || "").toLowerCase().includes(t));
+    hot = Math.max(0, shown.findIndex((v) => v.name === current));
+    list.innerHTML = shown.length ? shown.map((v, i) => `<div class="cb-opt ${v.name === current ? "on" : ""} ${i === hot ? "hot" : ""}" role="option" data-i="${i}" title="${esc(v.name)}${v.label ? ": " + esc(v.label) : ""}">
+        <span class="vicon k-${v.kind}">${ICON[v.kind]}</span><span class="mono">${esc(v.name)}</span>${v.label && v.label !== v.name ? `<span class="lbl">${esc(v.label)}</span>` : ""}</div>`).join("")
+      : `<div class="empty-list">No variable matches.</div>`;
+    list.querySelector(".hot")?.scrollIntoView({ block: "nearest" });
+  };
+  const setHot = (i) => {
+    if (!shown.length) return;
+    hot = Math.max(0, Math.min(shown.length - 1, i));
+    list.querySelectorAll(".cb-opt").forEach((el) => el.classList.toggle("hot", +el.dataset.i === hot));
+    list.querySelector(".hot")?.scrollIntoView({ block: "nearest" });
+  };
+  const close = () => { pop.remove(); document.removeEventListener("mousedown", outside, true); };
+  const pick = (i) => { const v = shown[i]; close(); if (v) showCodebook(v.name); };
+  const outside = (e) => { if (!pop.contains(e.target) && e.target.closest("#cb-var") === null) close(); };
+  document.addEventListener("mousedown", outside, true);
+  list.onclick = (e) => { const el = e.target.closest(".cb-opt"); if (el) pick(+el.dataset.i); };
+  q.oninput = () => { current = null; draw(); };
+  q.onkeydown = (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); setHot(hot + 1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setHot(hot - 1); }
+    else if (e.key === "PageDown") { e.preventDefault(); setHot(hot + 10); }
+    else if (e.key === "PageUp") { e.preventDefault(); setHot(hot - 10); }
+    else if (e.key === "Enter") { e.preventDefault(); pick(hot); }
+    else if (e.key === "Escape") { e.preventDefault(); close(); }
+  };
+  draw(); q.focus();
+}
 
 async function showCodebook(name) {
   const box = $("#start-cb");
@@ -1536,7 +1582,7 @@ async function showCodebook(name) {
     <div class="card-head"><h3>Codebook</h3>
       <div class="tools">
         <button class="icon-btn" id="cb-prev" title="Previous variable" ${i <= 0 ? "disabled" : ""}><svg class="i" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
-        <select class="select" id="cb-var" title="Variable to describe">${vars.map((v) => `<option value="${esc(v.name)}" ${v.name === name ? "selected" : ""}>${esc(v.name)}${v.label ? " · " + esc(v.label.length > 50 ? v.label.slice(0, 50) + "…" : v.label) : ""}</option>`).join("")}</select>
+        <button class="select cb-pick" id="cb-var" title="Choose the variable to describe" aria-haspopup="listbox"><span>${esc(c.name)}${c.label && c.label !== c.name ? ` · ${esc(c.label)}` : ""}</span></button>
         <button class="icon-btn" id="cb-next" title="Next variable" ${i >= vars.length - 1 ? "disabled" : ""}><svg class="i" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
       </div></div>
     <div class="cb-head"><span class="vicon k-${c.kind}">${ICON[c.kind]}</span>
@@ -1554,7 +1600,7 @@ async function showCodebook(name) {
       <span class="spacer"></span>
       <button class="btn btn-sm" id="cb-rows">Add to rows</button>
       <button class="btn btn-sm" id="cb-cols">Add to columns</button></div>`;
-  $("#cb-var").onchange = (e) => showCodebook(e.target.value);
+  $("#cb-var").onclick = (e) => { e.stopPropagation(); cbPicker(name); };
   $("#cb-prev").onclick = () => i > 0 && showCodebook(vars[i - 1].name);
   $("#cb-next").onclick = () => i < vars.length - 1 && showCodebook(vars[i + 1].name);
   $("#cb-rows").onclick = () => toggleIn("rows", name);
