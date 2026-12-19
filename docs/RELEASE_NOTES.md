@@ -1,3 +1,11 @@
+## QuantAnalyst 1.8.5
+
+- Each table card has its own Show (N and %, N, %), Missing and Columns; the bar at the top stays the default
+- (i) next to every statistical test shows how it was worked out, step by step, with your numbers
+- Variables list says Row and Col, and they no longer get cut off at the right edge
+
+Download `QuantAnalyst-Setup-1.8.5.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.8.4
 
 - Scrolling inside the Dataset and Codebook cards no longer moves the whole page

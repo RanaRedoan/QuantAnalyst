@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import stats as st
 
-from . import interpret
+from . import howto, interpret
 from .data import Dataset, DataError
 
 ALPHA = 0.05
@@ -120,7 +120,17 @@ def run(ds: Dataset, test: str, row: str, col: str | None) -> dict:
         res.setdefault("warnings", []).append(
             "Tests use the unweighted data, as most simple tests assume one row per person.")
     res["interpretation"] = interpret.test(res)
+    if res.get("how") is None:
+        res.pop("how", None)
     return res
+
+
+def _how(make, *args):
+    """The worked steps behind the (i) button; an explanation must never cost the test itself."""
+    try:
+        return make(*args)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _one_test(ds: Dataset, test: str, row: str, col: str | None) -> dict:
@@ -165,7 +175,9 @@ def _mr_test(ds: Dataset, test: str, name: str, col: str | None) -> dict:
     g = category_index(ds, col)
     ok = valid & (g >= 0)
     if test == "mr_chi2":
-        return _mr_chi2(labels, chosen[ok], g[ok], ds.categories(col))
+        res = _mr_chi2(labels, chosen[ok], g[ok], ds.categories(col))
+        res["how"] = _how(howto.mr_chi2, res, ds.var(col).title)
+        return res
     if test in ("ttest", "anova", "mannwhitney", "kruskal"):
         count = chosen.sum(axis=1).astype(float)
         return _groups_arrays(test, count[ok], g[ok], ds.categories(col), "Number of answers chosen",
@@ -188,7 +200,8 @@ def _cochran(labels: list[str], x: np.ndarray) -> dict:
     p = float(st.chi2.sf(q, k - 1))
     order = np.argsort(-c)
     return {"test": "cochran", "statistic": q, "statistic_label": "Q", "df": k - 1, "p": p, "n": int(n),
-            "top": labels[int(order[0])], "bottom": labels[int(order[-1])], "warnings": []}
+            "top": labels[int(order[0])], "bottom": labels[int(order[-1])], "warnings": [],
+            "how": _how(howto.cochran, x, labels, q, p)}
 
 
 def _mr_chi2(labels: list[str], x: np.ndarray, g: np.ndarray, cats: list) -> dict:
@@ -278,6 +291,11 @@ def _chi2(ds: Dataset, row: str, col: str, force_fisher=False) -> dict:
     v = float(np.sqrt(chi2_for_v / (n * k))) if n and k else None
     res.update({"effect": v, "effect_label": "Cramér's V", "effect_words": _words_v(v),
                 "warnings": warnings})
+    rt, ct = ds.var(row).title, ds.var(col).title
+    if res["test"] == "fisher":
+        res["how"] = _how(howto.fisher, table, rl, cl, res["p"], v, rt, ct, force_fisher)
+    else:
+        res["how"] = _how(howto.chi2_independence, table, rl, cl, res["statistic"], res["df"], res["p"], v, rt, ct)
     return res
 
 
@@ -291,8 +309,10 @@ def _gof(ds: Dataset, row: str) -> dict:
         raise DataError("The test needs at least two answers with data.")
     chi2, p = st.chisquare(counts)
     top = int(np.argmax(counts))
+    labels = [label for _, label in ds.categories(row)]
     return {"statistic": float(chi2), "statistic_label": "χ²", "df": k - 1, "p": float(p),
-            "n": int(counts.sum()), "top": ds.categories(row)[top][1], "warnings": []}
+            "n": int(counts.sum()), "top": ds.categories(row)[top][1], "warnings": [],
+            "how": _how(howto.goodness_of_fit, counts, labels, float(chi2), float(p), ds.var(row).title)}
 
 
 # ---- comparing groups --------------------------------------------------------------------
@@ -357,6 +377,16 @@ def _groups_arrays(test: str, x: np.ndarray, g: np.ndarray, cats: list, num_titl
                "effect": eps, "effect_label": "Epsilon squared (ε²)", "effect_words": _words_eta(eps)}
     res.update({"test": test, "n": int(sum(len(s) for s in samples)), "groups": groups,
                 "numeric_title": num_title, "group_title": grp_title, "warnings": warnings})
+    if test == "ttest":
+        res["how"] = _how(howto.ttest, samples, names, res["statistic"], res["df"], res["p"], res["effect"],
+                          num_title, grp_title)
+    elif test == "anova":
+        res["how"] = _how(howto.anova, samples, names, res["statistic"], res["p"], res["effect"], num_title, grp_title)
+    elif test == "mannwhitney":
+        res["how"] = _how(howto.mann_whitney, samples, names, res["statistic"], res["p"], res["effect"],
+                          num_title, grp_title)
+    else:
+        res["how"] = _how(howto.kruskal, samples, names, res["statistic"], res["p"], res["effect"], num_title, grp_title)
     return res
 
 
@@ -377,7 +407,9 @@ def _correlation(ds: Dataset, row: str, col: str) -> dict:
     rho, p_s = st.spearmanr(x, y)
     return {"statistic": float(r), "statistic_label": "Pearson r", "df": len(x) - 2, "p": float(p),
             "effect": float(r), "effect_label": "Pearson r", "effect_words": _words_r(r),
-            "spearman": float(rho), "spearman_p": float(p_s), "n": int(len(x)), "warnings": []}
+            "spearman": float(rho), "spearman_p": float(p_s), "n": int(len(x)), "warnings": [],
+            "how": _how(howto.correlation, x, y, float(r), float(p), float(rho), float(p_s),
+                        ds.var(row).title, ds.var(col).title)}
 
 
 # ---- effect size words -------------------------------------------------------------------

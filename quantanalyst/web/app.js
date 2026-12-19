@@ -18,6 +18,7 @@ const S = {
   pct: "c",              // c | r | t
   results: [],
   flags: {},             // row variable -> {table, reading, tests, chart}: what goes into the export
+  cardOpts: {},          // row variable -> its own Show / Percent of / Missing / Columns; the bar above is the default
   building: false,
   testCache: {},         // "test|row|col" -> result
   chartOpen: {},         // row variable -> chart opened with its Chart button
@@ -547,7 +548,7 @@ async function restoreUi(proj, warnings) {
   Object.assign(S, {
     rows: (ui.rows || []).filter(known), cols: (ui.cols || []).filter(known),
     nested: !!ui.nested, showMissing: !!ui.showMissing, display: ui.display || "both", pct: ui.pct || "c",
-    labels: ui.labels !== false, flags: ui.flags || {}, chartOpen: ui.charts || {}, chartType: ui.chartType || {}, view: ui.view === "analyze" ? "analyze" : "data",
+    labels: ui.labels !== false, flags: ui.flags || {}, cardOpts: cleanCardOpts(ui.cardOpts, known), chartOpen: ui.charts || {}, chartType: ui.chartType || {}, view: ui.view === "analyze" ? "analyze" : "data",
   });
   for (const t of ui.tests || []) {
     try {
@@ -569,7 +570,7 @@ async function restoreUi(proj, warnings) {
 function uiState() {
   return {
     view: S.view, rows: S.rows, cols: S.cols, nested: S.nested, showMissing: S.showMissing,
-    display: S.display, pct: S.pct, labels: S.labels, flags: S.flags, charts: S.chartOpen, chartType: S.chartType,
+    display: S.display, pct: S.pct, labels: S.labels, flags: S.flags, cardOpts: S.cardOpts, charts: S.chartOpen, chartType: S.chartType,
     tests: Object.values(S.testCache).map((r) => r._spec).filter(Boolean),
     models: S.models.map((m) => m.spec),
   };
@@ -620,7 +621,7 @@ async function closeData() {
 function setDataset(ds, fresh, quiet) {
   S.ds = ds;
   if (fresh) {
-    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", flags: {}, chartOpen: {}, chartType: {}, cbVar: null });
+    Object.assign(S, { rows: [], cols: [], results: [], selected: null, search: "", testCache: {}, view: "data", flags: {}, cardOpts: {}, chartOpen: {}, chartType: {}, cbVar: null });
     S.checked = new Set(); S.expanded = new Set(); S.anchor = null;
     gridCache.clear();
     if (!quiet) toast(`Opened ${ds.name}: ${plural(ds.n_rows, "row")}, ${plural(ds.n_cols, "variable")}.`);
@@ -862,7 +863,7 @@ function renderVarList() {
         <span class="vicon k-mr">${ICON.mr}</span>
         <span class="vn"><button class="caret ${open ? "open" : ""}" data-act="expand" title="${open ? "Hide" : "Show"} the options">${ICON.caret}</button>${esc(noLabels ? m.title : m.name)}</span>
         <span class="vl">${esc(m.title)}</span>
-        <span class="tags">${analyze && inRows ? '<span class="vbadge">R</span>' : ""}
+        <span class="tags">${analyze && inRows ? '<span class="vbadge">Row</span>' : ""}
           ${analyze ? `<button class="vact ${inRows ? "on" : ""}" data-act="row" title="One table with all the options">Row</button>` : ""}
           <button class="vact" data-act="ungroup" title="Stop treating these as one question">Ungroup</button></span>
       </div>`;
@@ -870,7 +871,7 @@ function renderVarList() {
     const v = it.v;
     const inRows = S.rows.includes(v.name), inCols = S.cols.includes(v.name), on = S.checked.has(v.name);
     const active = analyze ? inRows || inCols : S.selected === v.name;
-    const badge = analyze ? (inRows ? '<span class="vbadge">R</span>' : inCols ? '<span class="vbadge col">C</span>' : "") : "";
+    const badge = analyze ? (inRows ? '<span class="vbadge">Row</span>' : inCols ? '<span class="vbadge col">Col</span>' : "") : "";
     return `
     <div class="vrow ${it.child ? "child" : ""} ${active ? "active" : ""} ${on ? "checked" : ""}" tabindex="0" draggable="true" data-var="${esc(v.name)}" ${it.source && analyze ? `data-set="${esc(it.set)}"` : ""} title="${esc(v.name)}${v.label ? ": " + esc(v.label) : ""} · ${it.source ? "the answers as one text (e.g. “1 3 5”)" : esc(v.kind_name)}${v.binary ? " · option variable (1/0 or Yes/No)" : ""}">
       <input type="checkbox" data-tick ${on ? "checked" : ""}>
@@ -1474,9 +1475,18 @@ async function rebuild() {
   S.building = true;
   renderAnalyze();
   try {
-    const res = await api("/api/tables", { rows: S.rows, cols: S.cols, nested: S.nested, show_missing: S.showMissing });
+    // tables with their own Columns or Missing are made in their own batch
+    const batches = new Map();
+    for (const r of S.rows) {
+      const o = cardOpts(r), key = JSON.stringify([o.cols, o.missing]);
+      if (!batches.has(key)) batches.set(key, { rows: [], cols: o.cols, show_missing: o.missing });
+      batches.get(key).rows.push(r);
+    }
+    const parts = await Promise.all([...batches.values()].map((b) => api("/api/tables", { ...b, nested: S.nested })));
     if (seq !== buildSeq) return;
-    S.results = res.tables.map((t) => {
+    const made = parts.flatMap((p) => p.tables);
+    made.sort((a, b) => S.rows.indexOf(a.row_var) - S.rows.indexOf(b.row_var));
+    S.results = made.map((t) => {
       t.test_results = (t.tests || []).map((s) => S.testCache[testKey(s)]).filter(Boolean);
       return t;
     }).concat(S.models);
@@ -1486,6 +1496,94 @@ async function rebuild() {
 function renderToolbarState() {
   document.querySelectorAll("#toolbar [data-needs=tables]").forEach((b) => b.disabled = !S.results.some((t) => t.kind !== "error" && flagsOf(t).table));
   renderMenubar();
+}
+
+// ---- each table's own settings: the bar above is the default, a card can choose otherwise
+function cardOpts(name) {
+  const o = S.cardOpts[name] || {};
+  return {
+    display: o.display ?? S.display, pct: o.pct ?? S.pct, missing: o.missing ?? S.showMissing,
+    cols: o.cols ?? S.cols.filter((c) => c !== name),
+  };
+}
+const ownOpts = (name) => Object.keys(S.cardOpts[name] || {}).length > 0;
+function setCardOpt(name, key, value) {
+  const base = { display: S.display, pct: S.pct, missing: S.showMissing, cols: S.cols.filter((c) => c !== name) }[key];
+  const o = { ...(S.cardOpts[name] || {}) };
+  if (JSON.stringify(value) === JSON.stringify(base)) delete o[key]; else o[key] = value;
+  if (Object.keys(o).length) S.cardOpts[name] = o; else delete S.cardOpts[name];
+}
+function cleanCardOpts(saved, known) {
+  const out = {};
+  for (const [name, o] of Object.entries(saved || {})) {
+    if (!known(name) || !o) continue;
+    const c = {};
+    if (["both", "n", "pct"].includes(o.display)) c.display = o.display;
+    if (["c", "r", "t"].includes(o.pct)) c.pct = o.pct;
+    if (typeof o.missing === "boolean") c.missing = o.missing;
+    if (Array.isArray(o.cols)) c.cols = o.cols.filter(known);
+    if (Object.keys(c).length) out[name] = c;
+  }
+  return out;
+}
+
+function cardOptsHTML(t, i) {
+  if (t.kind === "error" || t.kind === "regression") return "";
+  const o = cardOpts(t.row_var), own = S.cardOpts[t.row_var] || {};
+  const counts = t.value_type === "counts", mr = t.kind === "mr";
+  const seg = (key, list) => list.map(([v, label, tip]) => `<button data-co="${key}" data-v="${v}" class="${o[key] === v ? "on" : ""}" ${tip ? `title="${tip}"` : ""}>${label}</button>`).join("");
+  const colsText = o.cols.length ? o.cols.map(titleOf).join(S.nested && o.cols.length > 1 ? " › " : ", ") : "None";
+  return `<div class="card-opts ${ownOpts(t.row_var) ? "own" : ""}" data-opts="${i}">
+    ${counts ? `<span class="opt">Show <span class="segmented">${seg("display", [["both", "N and %"], ["n", "N"], ["pct", "%"]])}</span></span>` : ""}
+    ${counts && t.col_vars.length && o.display !== "n" ? `<span class="opt">Percent of <span class="segmented">${seg("pct", [["c", "Column", "Each column adds up to 100%"], ["r", "Row", "Each row adds up to 100%"], ["t", "Total", "All cells add up to 100%"]])}</span></span>` : ""}
+    ${mr ? "" : `<label class="check" title="Add a row for people who did not answer"><input type="checkbox" data-co-miss ${o.missing ? "checked" : ""}>Missing</label>`}
+    <span class="opt">Columns <button class="btn btn-sm co-cols" data-co-cols="${i}" title="Split this table by other variables than the ones above"><span>${esc(clip(colsText, 48))}</span>${ICON.caret}</button></span>
+    <span class="spacer"></span>
+    ${ownOpts(t.row_var) ? `<span class="own-tag" title="This table does not follow the settings at the top">Own settings</span>
+      <button class="link" data-co-reset="${i}" title="Follow Show, Missing and Columns at the top again">Use the top settings</button>` : ""}
+  </div>`;
+}
+
+function cardColsDialog(t) {
+  const name = t.row_var;
+  let picked = [...cardOpts(name).cols];
+  let filter = "";
+  const pool = S.ds.variables.filter((v) => v.name !== name);
+  const listHTML = () => {
+    const q = filter.toLowerCase();
+    const shown = pool.filter((v) => !q || v.name.toLowerCase().includes(q) || (v.label || "").toLowerCase().includes(q));
+    return shown.length ? shown.map((v) => `<label class="pick ${hasLabels() ? "" : "wide"} ${picked.includes(v.name) ? "on" : ""}">
+        <input type="checkbox" data-pick="${esc(v.name)}" ${picked.includes(v.name) ? "checked" : ""}>
+        <span class="vn">${esc(v.name)}</span><span class="vl">${esc(v.label)}</span></label>`).join("")
+      : `<div class="empty-list">No variable matches “${esc(filter)}”.</div>`;
+  };
+  const sumText = () => picked.length ? `${picked.length} chosen: ${picked.map(titleOf).join(S.nested && picked.length > 1 ? " › " : ", ")}` : "No columns: one table of the answers only.";
+  modal(dlg("Columns for this table", `
+    <p>Split <b>${esc(t.title)}</b> by other variables than the ones at the top. The other tables keep the columns at the top.</p>
+    <div class="search"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="cc-q" placeholder="Filter by name or label"></div>
+    <div class="pick-list" id="cc-list" style="margin-top:6px">${listHTML()}</div>
+    <div class="hint" id="cc-sum" style="margin-top:6px">${esc(sumText())}</div>`,
+  `<button class="btn" id="cc-top" title="Use the columns chosen at the top">Same as the top</button><button class="btn" id="cc-none">No columns</button><span class="spacer" style="flex:1"></span>
+   <button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="cc-ok">Apply</button>`),
+  (m) => {
+    const wire = () => $("#cc-list", m).querySelectorAll("[data-pick]").forEach((c) => c.onchange = () => {
+      const n = c.dataset.pick;
+      picked = c.checked ? [...picked, n] : picked.filter((x) => x !== n);
+      c.closest(".pick").classList.toggle("on", c.checked);
+      $("#cc-sum", m).textContent = sumText();
+    });
+    wire();
+    $("#cc-q", m).oninput = (e) => { filter = e.target.value; $("#cc-list", m).innerHTML = listHTML(); wire(); };
+    $("#cc-q", m).focus();
+    const done = (cols) => {
+      if (cols === null) { const o = { ...(S.cardOpts[name] || {}) }; delete o.cols; if (Object.keys(o).length) S.cardOpts[name] = o; else delete S.cardOpts[name]; }
+      else setCardOpt(name, "cols", cols);
+      closeModal(); rebuild();
+    };
+    $("#cc-top", m).onclick = () => done(null);
+    $("#cc-none", m).onclick = () => done([]);
+    $("#cc-ok", m).onclick = () => done(picked);
+  });
 }
 
 function flagsOf(t) {
@@ -1740,7 +1838,7 @@ function cardHTML(t, i) {
       <button data-view-var="${esc(v.name)}" data-mode="summary" class="${v.view === "summary" ? "on" : ""}" title="N, mean, SD, median, mode, min, max">Summary</button>
       <button data-view-var="${esc(v.name)}" data-mode="groups" class="${v.view === "groups" ? "on" : ""}" title="Your own ranges, e.g. 1 to 4 members">Ranges…</button></span>` : "";
   // numbers in Columns get the same choice: one column per value, their average per row, or ranges
-  const colVars = t.kind === "error" ? [] : S.cols.filter((c) => c !== t.row_var).map(varByName).filter((c) => c && numberLike(c));
+  const colVars = t.kind === "error" ? [] : cardOpts(t.row_var).cols.map(varByName).filter((c) => c && numberLike(c));
   const colSwitches = colVars.length ? `<div class="col-views">${colVars.map((c) => `
       <span class="cv-name">Columns: <b>${esc(c.title)}</b></span>
       <span class="segmented view-switch" title="How to use this number in the columns">
@@ -1749,6 +1847,7 @@ function cardHTML(t, i) {
         <button data-view-var="${esc(c.name)}" data-mode="groups" class="${c.view === "groups" ? "on" : ""}" title="One column for each of your ranges, e.g. 20 to 29 years">Ranges…</button></span>`).join("")}</div>` : "";
   return `<article class="card ${f.table ? "" : "excluded"}" data-card="${i}">
     <div class="card-head"><div><span class="num">${i + 1}</span><h3>${esc(t.title)}</h3><span class="sub">${esc(t.subtitle)}</span></div>${viewSwitch}${tools}</div>
+    ${cardOptsHTML(t, i)}
     ${colSwitches}
     <div class="card-body"><div class="table-wrap">${tableHTML(t)}</div>${chart}</div>
     ${t.notes && t.notes.length ? `<div class="notes">${t.notes.map(esc).join(" ")}</div>` : ""}
@@ -1777,11 +1876,12 @@ function modelCardHTML(t, i, f) {
 
 function tableHTML(t) {
   const counts = t.value_type === "counts";
-  const per = counts && S.display === "both" ? 2 : 1;
+  const { display, pct } = t.kind === "regression" ? { display: S.display, pct: S.pct } : cardOpts(t.row_var);
+  const per = counts && display === "both" ? 2 : 1;
   const groups = t.groups;
   const gstart = groups.map((g, j) => j > 0 && g !== groups[j - 1]);
   const isFreq = (t.kind === "frequency" || t.kind === "mr") && !t.col_vars.length;
-  const heat = PREFS.heat && counts && (t.kind === "crosstab" || t.kind === "mr") && t.col_vars.length && S.display !== "n";
+  const heat = PREFS.heat && counts && (t.kind === "crosstab" || t.kind === "mr") && t.col_vars.length && display !== "n";
   const header = t.header.filter((row) => row.some((c) => c.text));
   const needSub = counts && (per === 2 || !t.col_vars.length);
   // Nested columns (District › Date): each outer category gets a rule under its name that spans
@@ -1813,7 +1913,7 @@ function tableHTML(t) {
     groups.forEach((g, j) => {
       const gs = gstart[j] ? " gstart" : "";
       if (per === 2) h += `<th class="sub${gs}">N</th><th class="sub">%</th>`;
-      else h += `<th class="sub${gs}">${S.display === "n" ? "N" : "%"}</th>`;
+      else h += `<th class="sub${gs}">${display === "n" ? "N" : "%"}</th>`;
     });
     h += "</tr>";
   }
@@ -1828,10 +1928,10 @@ function tableHTML(t) {
     r.cells.forEach((c, j) => {
       const gs = gstart[j] ? " gstart" : "";
       if (counts) {
-        const p = c[S.pct === "c" || isFreq ? "c" : S.pct];
+        const p = c[pct === "c" || isFreq ? "c" : pct];
         const bg = heat && r.type === "cat" && groups[j] !== 0 && p ? ` style="background:rgba(var(--heat),${Math.min(0.34, (p / 100) * 0.44).toFixed(3)})"` : "";
-        if (S.display !== "pct") h += `<td class="${gs}"${S.display === "n" ? bg : ""}>${fmtN(c.n)}</td>`;
-        if (S.display !== "n") h += `<td class="p${S.display === "pct" ? gs : ""}"${bg}>${fmtP(p)}</td>`;
+        if (display !== "pct") h += `<td class="${gs}"${display === "n" ? bg : ""}>${fmtN(c.n)}</td>`;
+        if (display !== "n") h += `<td class="p${display === "pct" ? gs : ""}"${bg}>${fmtP(p)}</td>`;
       } else {
         const sig = r.sig && j === r.cells.length - 1 ? " sig" : "";
         h += `<td class="${gs}${sig}">${fmtStat(c.value, r.stat || (statKeys ? statKeys[j] : ""))}</td>`;
@@ -2096,7 +2196,8 @@ function resultHTML(r) {
   if (r.spearman !== undefined && r.spearman !== null) stats.push(`Spearman ρ = <b>${r.spearman.toFixed(3)}</b>`);
   stats.push(`N = <b>${fmtN(r.n)}</b>`);
   return `<div class="test-result">
-    <div class="verdict ${r.significant ? "sig" : "ns"}"><span class="dot"></span>${esc(verdictText(r))}<span class="tname">${esc(r.name)}</span></div>
+    <div class="verdict ${r.significant ? "sig" : "ns"}"><span class="dot"></span>${esc(verdictText(r))}<span class="tname">${esc(r.name)}</span>
+      ${r.how && r._key ? `<button class="how-btn" data-how="${esc(r._key)}" title="How this test was worked out">i</button>` : ""}</div>
     <div class="test-body">
       <div class="test-stats">${stats.join("<span>·</span>")}</div>
       <ul>${r.interpretation.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
@@ -2115,6 +2216,22 @@ function optionTestsHTML(r) {
       <td>${o.p_adj === null ? `<span class="muted">${esc(o.note || "–")}</span>` : fmtPv(o.p_adj)}</td></tr>`).join("");
   return `<table class="qt option-tests"><thead>${head}</thead><tbody>${rows}</tbody></table>
     <div class="muted small">* differs between the groups (adjusted p below ${r.alpha}). Fisher's exact test is used where few people chose an option.</div>`;
+}
+
+// the (i) next to a test: what it asks and each step of the calculation with this table's numbers
+function howDialog(r) {
+  const h = r.how;
+  const tbl = (t) => `<div class="how-table"><table class="qt"><thead><tr>${t.head.map((c, k) => `<th class="${k ? "" : "stub"}">${esc(c)}</th>`).join("")}</tr></thead>
+    <tbody>${t.rows.map((row) => `<tr>${row.map((c, k) => `<td class="${k ? "" : "lbl"}">${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const steps = h.steps.map((s, k) => `<li><div class="how-h"><span class="how-n">${k + 1}</span>${esc(s.h)}</div>
+      ${s.text ? `<p>${esc(s.text)}</p>` : ""}
+      ${s.formula ? `<div class="how-f">${s.formula.map((f) => `<div>${esc(f)}</div>`).join("")}</div>` : ""}
+      ${s.table ? tbl(s.table) : ""}</li>`).join("");
+  modal(dlg(`How this test was worked out`, `
+    <div class="how-q"><b>${esc(h.question)}</b><span>${esc(r.name)}</span></div>
+    <ol class="how-steps">${steps}</ol>
+    <p class="hint">Numbers are rounded for display; the test itself uses the exact values. Tests use the unweighted data.</p>`,
+  `<button class="btn btn-primary" data-close>Close</button>`), null, null, "wide");
 }
 
 function verdictText(r) {
@@ -2151,6 +2268,24 @@ async function runAllTests() {
 function wireCards(area) {
   $("#tip").hidden = true; // the mark under the pointer may have just been redrawn
   fitCharts(area);
+  area.querySelectorAll("[data-opts]").forEach((bar) => {
+    const i = +bar.dataset.opts, t = S.results[i];
+    const redraw = () => { const card = area.querySelector(`[data-card="${i}"]`); if (card) { card.outerHTML = cardHTML(t, i); wireCards(area); } };
+    bar.querySelectorAll("[data-co]").forEach((b) => b.onclick = () => { setCardOpt(t.row_var, b.dataset.co, b.dataset.v); redraw(); });
+    const miss = bar.querySelector("[data-co-miss]");
+    if (miss) miss.onchange = () => { setCardOpt(t.row_var, "missing", miss.checked); rebuild(); };
+    bar.querySelector("[data-co-cols]").onclick = () => cardColsDialog(t);
+    const reset = bar.querySelector("[data-co-reset]");
+    if (reset) reset.onclick = () => {
+      const had = S.cardOpts[t.row_var] || {};
+      delete S.cardOpts[t.row_var];
+      if ("cols" in had || "missing" in had) rebuild(); else redraw();
+    };
+  });
+  area.querySelectorAll("[data-how]").forEach((b) => b.onclick = () => {
+    const r = S.testCache[b.dataset.how];
+    if (r && r.how) howDialog(r);
+  });
   area.querySelectorAll("[data-flag]").forEach((c) => c.onchange = () => {
     const t = S.results[+c.dataset.cardI];
     flagsOf(t)[c.dataset.flag] = c.checked;
@@ -2289,7 +2424,8 @@ function tableText(t) {
   const counts = t.value_type === "counts";
   const isFreq = (t.kind === "frequency" || t.kind === "mr") && !t.col_vars.length;
   const lines = [t.title + (t.subtitle ? ` (${t.subtitle})` : "")];
-  const per = counts && S.display === "both" ? 2 : 1;
+  const { display, pct } = t.kind === "regression" ? { display: S.display, pct: S.pct } : cardOpts(t.row_var);
+  const per = counts && display === "both" ? 2 : 1;
   t.header.filter((row) => row.some((c) => c.text)).forEach((row) => {
     const cells = [""];
     row.slice(1).forEach((c) => { cells.push(c.text); for (let k = 1; k < c.span * per; k++) cells.push(""); });
@@ -2300,9 +2436,9 @@ function tableText(t) {
     const cells = [r.label];
     r.cells.forEach((c, j) => {
       if (counts) {
-        const p = c[S.pct === "c" || isFreq ? "c" : S.pct];
-        if (S.display !== "pct") cells.push(fmtN(c.n));
-        if (S.display !== "n") cells.push(fmtP(p));
+        const p = c[pct === "c" || isFreq ? "c" : pct];
+        if (display !== "pct") cells.push(fmtN(c.n));
+        if (display !== "n") cells.push(fmtP(p));
       } else cells.push(fmtStat(c.value, r.stat || (t.stat_columns ? t.stat_columns[j] : "")));
     });
     lines.push(cells.join("\t"));
@@ -2326,7 +2462,8 @@ function exportDialog() {
   const list = S.results.filter((t) => t.kind !== "error" && flagsOf(t).table);
   if (!list.length) return toast("No tables to export yet. Make a table first, or tick “Include in export” on one.", "notice");
   let layout = "sheets";
-  const shown = { both: "Counts and percentages", n: "Counts only", pct: "Percentages only" }[S.display];
+  const mixed = list.some((t) => t.kind !== "regression" && cardOpts(t.row_var).display !== S.display);
+  const shown = mixed ? "As chosen on each table" : { both: "Counts and percentages", n: "Counts only", pct: "Percentages only" }[S.display];
   const nRead = list.filter((t) => flagsOf(t).reading && (t.interpretation || []).length).length;
   const nTests = list.filter((t) => flagsOf(t).tests && (t.test_results || []).length).length;
   const nCharts = list.filter((t) => flagsOf(t).what !== "table" && t.chart).length;
@@ -2351,7 +2488,8 @@ async function doExport(list, layout) {
   const filename = `${base} - tables.xlsx`;
   const tables = list.map((t) => {
     const f = flagsOf(t);
-    return { ...t, export_reading: f.reading, export_tests: f.tests, export_table: f.what !== "chart" || !t.chart,
+    const o = t.kind === "regression" ? { display: S.display, pct: S.pct } : cardOpts(t.row_var);
+    return { ...t, display: o.display, pct: o.pct, export_reading: f.reading, export_tests: f.tests, export_table: f.what !== "chart" || !t.chart,
       export_chart: !!(t.chart && f.what !== "table"), chart_type: t.chart ? chartView(t.chart, S.chartType[t.row_var]).type : null };
   });
   const body = { tables, display: S.display, pct: S.pct, layout, filename, decimals: PREFS.decimals };
