@@ -1003,12 +1003,33 @@ async function makeSplit(source, title = "") {
 
 // The question of a select-all set lives in its own variable (b2 for options b2_1, b2_2 …), often
 // the answer string that survey tools save next to the options. Suggest it from the common stem.
-function guessParent(members) {
-  if (members.length < 2) return "";
+// names the question of these options may have, best first (same rule as option_stems in data.py):
+// take out the part that changes from option to option. q8_5_1, q8_5_2 … -> q8_5; in a repeated
+// group S1_q18_1_1 … S1_q18_13_1 -> S1_q18_1 (the question in repeat 1), then the common start S1_q18
+function optionStems(members) {
+  const out = [];
+  if (members.length < 2) return out;
+  const parts = members.map((m) => m.split(/([_.\-])/));
+  const len = parts[0].length;
+  if (len >= 3 && parts.every((p) => p.length === len)) {
+    const varies = (i) => new Set(parts.map((p) => p[i])).size > 1;
+    const idx = [...Array(len).keys()];
+    const differ = idx.filter((i) => i % 2 === 0 && varies(i));
+    const sepsSame = idx.every((i) => i % 2 === 0 || !varies(i));
+    if (differ.length === 1 && sepsSame) {
+      const i = differ[0], t = parts[0];
+      const name = (i ? [...t.slice(0, i - 1), ...t.slice(i + 1)] : t.slice(2)).join("").replace(/^[_.\-]+|[_.\-]+$/g, "");
+      if (name.length >= 2) out.push(name);
+    }
+  }
   let common = members[0];
   for (const m of members.slice(1)) while (common && !m.startsWith(common)) common = common.slice(0, -1);
   const stem = common.replace(/[_.\-]+$/, "");
-  return stem && varByName(stem) && !members.includes(stem) ? stem : "";
+  if (stem.length >= 2 && !out.includes(stem)) out.push(stem);
+  return out;
+}
+function guessParent(members) {
+  return optionStems(members).find((n) => varByName(n) && !members.includes(n)) || "";
 }
 const parentTitle = (name) => { const v = varByName(name); return v ? v.label || v.name : ""; };
 

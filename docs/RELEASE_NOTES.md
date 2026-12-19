@@ -1,3 +1,11 @@
+## QuantAnalyst 1.8.3
+
+- Combining options of a repeated question (S1_q18_1_1 … S1_q18_13_1) now suggests its question variable (S1_q18_1)
+- Each repeat gets its own set name, such as $S1_q18_1 and $S1_q18_2
+- The question picker no longer runs wider than the Combine box
+
+Download `QuantAnalyst-Setup-1.8.3.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.8.2
 
 - The update check tries again when it fails (offline, GitHub busy) instead of waiting for a restart
