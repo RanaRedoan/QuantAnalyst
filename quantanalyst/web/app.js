@@ -1582,6 +1582,11 @@ function fitStart() {
   if (!el || !main) return;
   const top = el.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
   el.style.height = Math.max(300, main.clientHeight - top - 12) + "px";
+  // the page itself must not scroll (only the cards' insides do): take off whatever still spills over,
+  // e.g. the padding under the cards
+  const over = main.scrollHeight - main.clientHeight;
+  if (over > 0) el.style.height = Math.max(300, el.offsetHeight - over) + "px";
+  if (main.scrollHeight <= main.clientHeight) main.scrollTop = 0;
 }
 window.addEventListener("resize", fitStart);
 

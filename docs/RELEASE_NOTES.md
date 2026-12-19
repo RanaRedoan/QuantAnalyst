@@ -1,3 +1,10 @@
+## QuantAnalyst 1.8.4
+
+- Scrolling inside the Dataset and Codebook cards no longer moves the whole page
+- Codebook header stays above the percentage bars while scrolling
+
+Download `QuantAnalyst-Setup-1.8.4.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.8.3
 
 - Combining options of a repeated question (S1_q18_1_1 … S1_q18_13_1) now suggests its question variable (S1_q18_1)
