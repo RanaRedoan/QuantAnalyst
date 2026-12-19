@@ -691,12 +691,11 @@ function renderWelcome() {
         <button class="btn btn-primary btn-lg" id="welcome-open">Open data…<kbd>Ctrl+O</kbd></button>
         <button class="btn btn-lg" id="welcome-project">Open project</button>
       </div>
-      <div class="start-foot"><div>${fmts.map(esc).join(" · ")}</div><button class="link" id="try-sample">Try it with sample data</button></div>
+      <div class="start-foot">${fmts.map(esc).join(" · ")}</div>
     </div></div>
   </div>`;
   $("#welcome-open").onclick = () => openFile("any");
   $("#welcome-project").onclick = () => openFile("project");
-  $("#try-sample").onclick = loadSample;
   const dz = $("#dropzone");
   dz.ondragover = () => dz.classList.add("over");
   dz.ondragleave = () => dz.classList.remove("over");
