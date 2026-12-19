@@ -24,13 +24,16 @@ log = logging.getLogger(__name__)
 
 GITHUB_REPO = "RanaRedoan/QuantAnalyst"
 API = "https://api.github.com/repos/{repo}/releases/latest"
+PAGE = "https://github.com/{repo}/releases/latest"  # redirects to …/releases/tag/vX.Y.Z
+RECHECK_OK = 3600      # ask GitHub again after an hour, while the app stays open
+RECHECK_FAILED = 120   # offline or GitHub busy: try again soon instead of staying silent
 ALLOWED_HOSTS = ("https://github.com/", "https://objects.githubusercontent.com/",
                  "https://release-assets.githubusercontent.com/")
 INSTALLER_FLAGS = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
                    "/FORCECLOSEAPPLICATIONS"]
 
 _lock = threading.Lock()
-_latest: dict = {}      # what GitHub said, fetched once per app start
+_latest: dict = {}      # what GitHub said, and when (re-asked after RECHECK_OK / RECHECK_FAILED)
 _snoozed: set = set()   # versions the user said "Later" to (until the app is opened again)
 _download: dict = {"state": "idle"}  # idle | downloading | ready | failed
 
@@ -83,11 +86,21 @@ def windows_app() -> bool:
     return os.name == "nt" and bool(getattr(sys, "frozen", False))
 
 
+def _fetch_tag_from_page() -> str:
+    """When the API refuses (it allows 60 requests an hour per network), the release page still says
+    which version is newest: it redirects to …/releases/tag/vX.Y.Z."""
+    req = urllib.request.Request(PAGE.format(repo=GITHUB_REPO), method="HEAD", headers={"User-Agent": APP_NAME})
+    with urllib.request.urlopen(req, timeout=6) as resp:  # noqa: S310 — fixed https URL
+        return resp.geturl().rstrip("/").rsplit("/", 1)[-1]
+
+
 def check() -> dict:
-    """{"update": bool, "version", "url", "notes", "can_install", "snoozed"}, cached per app start."""
+    """{"update": bool, "version", "url", "notes", "can_install", "snoozed"}. GitHub is asked again
+    after an hour, or after two minutes when the last try failed (offline, rate limit)."""
     with _lock:
-        if "result" not in _latest:
-            result = {"update": False}
+        age = time.time() - _latest.get("at", 0)
+        if "result" not in _latest or age > (RECHECK_FAILED if _latest.get("failed") else RECHECK_OK):
+            result, failed = {"update": False}, False
             try:
                 data = _fetch_latest()
                 version = (data.get("tag_name") or "").lstrip("vV")
@@ -103,9 +116,19 @@ def check() -> dict:
                         "size": int(exe.get("size") or 0),
                         "sha256": digest.split(":", 1)[1].lower() if digest.startswith("sha256:") else "",
                     }
-            except Exception as exc:  # noqa: BLE001 — offline, rate-limited … just say nothing
-                log.info("Update check skipped: %s", exc)
-            _latest["result"] = result
+            except Exception as exc:  # noqa: BLE001 — offline, rate-limited …
+                log.info("Update check via the API failed: %s", exc)
+                failed = True
+                try:  # still show that a new version exists; it is then installed from the download page
+                    version = _fetch_tag_from_page().lstrip("vV")
+                    if re.fullmatch(r"\d+(\.\d+)*", version) and version_tuple(version) > version_tuple(__version__):
+                        result = {"update": True, "version": version, "notes": [], "asset_url": "", "sha256": "",
+                                  "url": f"https://github.com/{GITHUB_REPO}/releases/tag/v{version}"}
+                except Exception as exc2:  # noqa: BLE001 — offline: say nothing now, try again soon
+                    log.info("Update check skipped: %s", exc2)
+            if _latest.get("result", {}).get("update") and not result.get("update") and failed:
+                result = _latest["result"]  # keep what we knew rather than hide a known update
+            _latest.update(result=result, at=time.time(), failed=failed)
         result = dict(_latest["result"])
     result["current"] = __version__
     if result.get("update"):
