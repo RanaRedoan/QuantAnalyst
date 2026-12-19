@@ -2,7 +2,7 @@
 
 ## How it is built
 
-- `quantanalyst/` is the analysis engine in Python: reading files (`data.py`), tables (`tables.py`), tests (`stats.py`), plain-language readings (`interpret.py`) and Excel export (`export.py`).
+- `quantanalyst/` is the analysis engine in Python: reading files (`data.py`), tables (`tables.py`), tests (`stats.py`), plain-language readings (`interpret.py`), Excel export (`export.py`), formulas for new variables (`expr.py`), changes to the data with undo and the log (`edit.py`) and saving the data to Stata/SPSS/Excel/CSV (`save.py`).
 - `quantanalyst/server.py` is a small local web server (Flask, served by waitress on 127.0.0.1 only).
 - `quantanalyst/web/` is the window itself: plain HTML, CSS and JavaScript, no build step.
 - `desktop_app.py` starts the server and shows the page in a native window with pywebview.

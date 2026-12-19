@@ -83,8 +83,18 @@ def wait_until_ready(url: str, timeout: float = 30) -> bool:
     return False
 
 
+CLOSE = {"allowed": False}
+
+
 class JsApi:
     """Called from the page as window.pywebview.api.<name>(…)."""
+
+    def close_now(self):
+        """The user chose to close without saving the changed data."""
+        import webview
+
+        CLOSE["allowed"] = True
+        threading.Thread(target=lambda: webview.windows[0].destroy(), daemon=True).start()
 
     def open_file(self, kind="data"):
         """Windows "Open" box for a data or project file. Returns the chosen path, or "" if cancelled."""
@@ -106,11 +116,16 @@ class JsApi:
         return result if isinstance(result, str) else result[0]
 
     def save_path(self, suggested_name, kind="xlsx"):
-        """Windows "Save As" box for an Excel workbook or a project. Returns the path, or ""."""
+        """Windows "Save As" box for a workbook, a project, data (dta/sav/csv) or a log. Returns the path, or ""."""
         import webview
 
-        ext, label = (".qap", "QuantAnalyst project (*.qap)") if kind == "qap" else \
-            (".xlsx", "Excel workbook (*.xlsx)")
+        ext, label = {
+            "qap": (".qap", "QuantAnalyst project (*.qap)"),
+            "dta": (".dta", "Stata data (*.dta)"),
+            "sav": (".sav", "SPSS data (*.sav)"),
+            "csv": (".csv", "CSV file (*.csv)"),
+            "log": (".log", "Log of changes (*.log;*.txt)"),
+        }.get(kind) or (".xlsx", "Excel workbook (*.xlsx)")
         dialog = getattr(getattr(webview, "FileDialog", None), "SAVE", None) or webview.SAVE_DIALOG
         result = webview.windows[0].create_file_dialog(
             dialog, directory=str(Path.home() / "Documents"),
@@ -118,7 +133,7 @@ class JsApi:
         if not result:
             return ""
         path = result if isinstance(result, str) else result[0]
-        if not path.lower().endswith(ext):
+        if not path.lower().endswith(ext) and not (kind == "log" and path.lower().endswith(".txt")):
             path += ext
         return path
 
@@ -192,6 +207,12 @@ def selftest() -> int:
                              variable_value_labels={"sex": {1: "Male", 2: "Female"}})
         opened = json.loads(post("/api/open", {"path": str(dta)}))["dataset"]
         assert opened["variables"][0]["label"] == "Sex"
+        # change the data, save it as Stata, read it back
+        r = json.loads(post("/api/edit", {"op": "compute", "name": "older", "expr": "age >= 40"}))
+        assert r["new"] == "older" and r["dataset"]["history"]["n"] == 1
+        back_dta = Path(tmp) / "t_edited.dta"
+        post("/api/data/save", {"path": str(back_dta), "with_log": True})
+        assert back_dta.exists() and back_dta.with_suffix(".log").exists()
         xlsx = Path(tmp) / "t.xlsx"
         df.to_excel(xlsx, index=False)
         assert json.loads(post("/api/open", {"path": str(xlsx)}))["dataset"]["n_rows"] == 4
@@ -239,8 +260,32 @@ def main() -> int:
             return 0
     import webview
 
-    webview.create_window(APP_NAME, url, js_api=JsApi(), width=1360, height=860, min_size=(980, 640),
-                          background_color="#F7F7F5", text_select=True)
+    window = webview.create_window(APP_NAME, url, js_api=JsApi(), width=1360, height=860, min_size=(980, 640),
+                                   background_color="#F7F7F5", text_select=True)
+
+    def closing():
+        """Changes to the data that are not saved anywhere: the window asks first (its own dialog,
+        which calls JsApi.close_now). Never blocks closing when the check itself fails."""
+        if CLOSE["allowed"]:
+            return True
+        try:
+            import json
+
+            with urllib.request.urlopen(url + "api/unsaved", timeout=3) as r:  # noqa: S310
+                if not json.loads(r.read()).get("unsaved"):
+                    return True
+            # the page can't be asked from inside this event: ask it a moment later
+            threading.Thread(target=lambda: window.evaluate_js("window.qaConfirmClose && window.qaConfirmClose()"),
+                             daemon=True).start()
+            return False
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Unsaved-changes check failed")
+            return True
+
+    try:
+        window.events.closing += closing
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("Could not watch window closing")
     webview.start(private_mode=False)
     return 0
 

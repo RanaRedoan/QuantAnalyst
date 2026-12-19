@@ -14,7 +14,7 @@ from pathlib import Path
 from flask import Flask, jsonify, request, send_file, send_from_directory
 from flask.json.provider import DefaultJSONProvider
 
-from . import APP_NAME, __version__, export, project, regression, stats, tables
+from . import APP_NAME, __version__, edit, export, expr, project, regression, save, stats, tables
 from .data import EXTENSIONS, FORMATS, KIND_NAMES, DataError, Dataset, excel_sheets, load
 from .sample import sample_dataset
 
@@ -116,7 +116,9 @@ def create_app(state: State | None = None) -> Flask:
                 Path(path).write_text(content, encoding="utf-8")
             except PermissionError:
                 raise DataError("The project could not be saved there. Choose another folder.") from None
-            return jsonify(saved=path)
+            edit.mark_saved(ds())
+            return jsonify(saved=path, dataset=ds().info())
+        edit.mark_saved(ds())
         return send_file(io.BytesIO(content.encode("utf-8")), as_attachment=True,
                          download_name=body.get("filename") or "QuantAnalyst project.qap",
                          mimetype="application/json")
@@ -283,6 +285,135 @@ def create_app(state: State | None = None) -> Flask:
         d = ds()
         d.remove_mr_set(name)
         return jsonify(dataset=d.info())
+
+    # ---- changing the data -----------------------------------------------------------------
+    @app.post("/api/edit")
+    def make_edit():
+        d = ds()
+        with st.lock:
+            result = edit.apply(d, request.get_json(force=True) or {})
+        return jsonify(dataset=d.info(), **result)
+
+    @app.post("/api/undo")
+    def undo():
+        d = ds()
+        with st.lock:
+            result = edit.undo(d)
+        return jsonify(dataset=d.info(), **result)
+
+    @app.post("/api/redo")
+    def redo():
+        d = ds()
+        with st.lock:
+            result = edit.redo(d)
+        return jsonify(dataset=d.info(), **result)
+
+    @app.get("/api/unsaved")
+    def unsaved():
+        """Asked by the window frame before it closes."""
+        return jsonify(unsaved=bool(st.ds) and edit.unsaved(st.ds),
+                       n=len(edit.log_entries(st.ds)) if st.ds else 0)
+
+    @app.get("/api/log")
+    def log_list():
+        return jsonify(entries=edit.log_entries(ds()), text=edit.log_text(ds(), __version__))
+
+    @app.post("/api/log/save")
+    def log_save():
+        body = request.get_json(force=True) or {}
+        text = edit.log_text(ds(), __version__)
+        path = body.get("path")
+        if path:
+            try:
+                Path(path).write_text(text, encoding="utf-8")
+            except OSError:
+                raise DataError("The log could not be saved there. Choose another folder.") from None
+            return jsonify(saved=path)
+        return send_file(io.BytesIO(text.encode("utf-8")), as_attachment=True,
+                         download_name=body.get("filename") or "changes.log", mimetype="text/plain")
+
+    @app.get("/api/formula/help")
+    def formula_help():
+        return jsonify(functions=expr.functions_help())
+
+    @app.post("/api/compute/preview")
+    def compute_preview():
+        """What a formula or an if/else list would give, without changing the data."""
+        d = ds()
+        op = request.get_json(force=True) or {}
+        try:
+            p = edit.plan_compute(d, op)
+        except DataError as e:
+            return jsonify(error=str(e))
+        labels = p["labels"] or (d.variables[p["name"]].value_labels if p["exists"] else {})
+        where = None
+        if (op.get("if") or "").strip() and op.get("cases") is None:
+            where = expr.condition(d, op["if"]).to_numpy()
+        return jsonify(summary=edit.describe(d, p["values"], labels), matched=p["matched"], changed=p["changed"],
+                       exists=p["exists"], sample=edit.preview_rows(d, p["values"], p["used"], where=where))
+
+    @app.post("/api/recode/preview")
+    def recode_preview():
+        d = ds()
+        op = request.get_json(force=True) or {}
+        try:
+            p = edit.plan_recode(d, op)
+        except DataError as e:
+            return jsonify(error=str(e))
+        return jsonify(summary=edit.describe(d, p["values"], p["labels"]), counts=p["counts"], rest=p["rest"])
+
+    @app.post("/api/condition/count")
+    def condition_count():
+        d = ds()
+        text = ((request.get_json(force=True) or {}).get("if") or "").strip()
+        if not text:
+            return jsonify(error="Write a condition, such as age < 18.")
+        try:
+            n = int(expr.condition(d, text).sum())
+        except DataError as e:
+            return jsonify(error=str(e))
+        return jsonify(n=n, total=d.n_rows)
+
+    @app.get("/api/data/formats")
+    def data_formats():
+        d = ds()
+        return jsonify(formats=save.FORMATS, original=save.original_format(d), path=d.path)
+
+    @app.post("/api/data/save")
+    def data_save():
+        d = ds()
+        body = request.get_json(force=True) or {}
+        fmt = body.get("format") or None
+        labels_as_text = bool(body.get("labels_as_text"))
+        path = body.get("path")
+        if path:
+            fmt = fmt or save.format_for(path)
+            same = False
+            try:
+                same = bool(d.path) and Path(path).exists() and Path(path).resolve() == Path(d.path).resolve()
+            except OSError:
+                pass
+            if same and not body.get("overwrite"):
+                return jsonify(confirm_overwrite=True, path=path)
+            with st.lock:
+                notes = save.write(d, path, fmt, labels_as_text)
+                edit.mark_saved(d)
+            log_path = None
+            if body.get("with_log"):
+                log_path = str(Path(path).with_suffix(".log"))
+                Path(log_path).write_text(edit.log_text(d, __version__), encoding="utf-8")
+            return jsonify(saved=path, notes=notes, log=log_path, dataset=d.info())
+        fmt = fmt or "xlsx"
+        tmp = st.upload_dir / f"save-{uuid.uuid4().hex}{save.FORMATS[fmt]['ext']}"
+        with st.lock:
+            notes = save.write(d, str(tmp), fmt, labels_as_text)
+        data = tmp.read_bytes()
+        tmp.unlink(missing_ok=True)
+        name = body.get("filename") or f"data{save.FORMATS[fmt]['ext']}"
+        resp = send_file(io.BytesIO(data), as_attachment=True, download_name=name,
+                         mimetype="application/octet-stream")
+        resp.headers["X-Notes"] = " | ".join(notes).encode("ascii", "replace").decode()
+        return resp
 
     # ---- updates -------------------------------------------------------------------------
     @app.get("/api/update/check")

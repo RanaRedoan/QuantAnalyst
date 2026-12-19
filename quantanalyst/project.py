@@ -1,8 +1,9 @@
 """QuantAnalyst project files (.qap): stop work and carry on later from the same place.
 
 A project is a small JSON file. It does not copy the data; it remembers where the data file is
-and everything set up on top of it: variable types, the weight, multiple-response sets, and
-the window's own state (tables, options, export choices, preferences) as the window sent it.
+and everything set up on top of it: changes made to the data (as a list of steps that are made
+again when the project opens), variable types, the weight, multiple-response sets, and the
+window's own state (tables, options, export choices, preferences) as the window sent it.
 """
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__
+from . import __version__, edit
 from .data import DataError, Dataset
 
 FORMAT = "quantanalyst-project"
@@ -25,6 +26,8 @@ def dumps(ds: Dataset, ui: dict) -> str:
         "saved": datetime.now().isoformat(timespec="seconds"),
         "data": {"path": ds.path, "name": ds.name.split(" · ")[0], "sheet": ds.sheet,
                  "n_rows": ds.n_rows, "n_cols": ds.n_cols, "sample": not ds.path},
+        # changes made to the data (edit cells, compute, recode …): made again on the original file when opened
+        "edits": [{"time": e["time"], "cmd": e["cmd"], "op": e["op"]} for e in edit._history(ds)["log"]],
         "kinds": {n: v.kind for n, v in ds.variables.items() if v.kind != v.detected_kind},
         "weight": ds.weight,
         "mr_sets": [
@@ -67,7 +70,7 @@ def find_data(proj: dict, project_path: str = "") -> str | None:
 
 def apply(ds: Dataset, proj: dict) -> list[str]:
     """Set up an opened dataset as the project had it. Returns what could not be restored."""
-    warnings = []
+    warnings = edit.replay(ds, proj.get("edits") or [])
     for name, kind in (proj.get("kinds") or {}).items():
         try:
             ds.set_kind(name, kind)
