@@ -8,6 +8,12 @@
 
 Download `QuantAnalyst-Setup-1.8.0.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
 
+## QuantAnalyst 1.7.6
+
+- Cleaner start window: the sample data link is gone (still in File › Open sample data)
+
+Download `QuantAnalyst-Setup-1.7.6.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.7.5
 
 - Opens straight into the main window; the Open data button shows where to start
