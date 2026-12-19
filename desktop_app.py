@@ -58,9 +58,11 @@ def start_server(port: int, startup_project: str | None = None):
     from waitress import serve
 
     sys.path.insert(0, str(root()))
+    from quantanalyst.journal import Journal
     from quantanalyst.server import create_app
 
     app = create_app()
+    app.config["QA_STATE"].journal = Journal(data_dir() / "recovery")  # unsaved changes, kept safe
     if startup_project:
         app.config["QA_STATE"].startup_project = startup_project
     t = threading.Thread(target=serve, name="web-server", daemon=True,
@@ -86,6 +88,16 @@ def wait_until_ready(url: str, timeout: float = 30) -> bool:
 CLOSE = {"allowed": False}
 
 
+def _folder(directory: str) -> str:
+    """Where a file box opens: the folder the data came from, if it still exists, else Documents."""
+    try:
+        if directory and Path(directory).is_dir():
+            return str(Path(directory))
+    except OSError:
+        pass
+    return str(Path.home() / "Documents")
+
+
 class JsApi:
     """Called from the page as window.pywebview.api.<name>(…)."""
 
@@ -96,7 +108,7 @@ class JsApi:
         CLOSE["allowed"] = True
         threading.Thread(target=lambda: webview.windows[0].destroy(), daemon=True).start()
 
-    def open_file(self, kind="data"):
+    def open_file(self, kind="data", directory=""):
         """Windows "Open" box for a data or project file. Returns the chosen path, or "" if cancelled."""
         import webview
 
@@ -109,13 +121,13 @@ class JsApi:
         }.get(kind) or ("All files (*.*)",)
         dialog = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
         result = webview.windows[0].create_file_dialog(
-            dialog, directory=str(Path.home() / "Documents"), allow_multiple=False,
+            dialog, directory=_folder(directory), allow_multiple=False,
             file_types=types)
         if not result:
             return ""
         return result if isinstance(result, str) else result[0]
 
-    def save_path(self, suggested_name, kind="xlsx"):
+    def save_path(self, suggested_name, kind="xlsx", directory=""):
         """Windows "Save As" box for a workbook, a project, data (dta/sav/csv) or a log. Returns the path, or ""."""
         import webview
 
@@ -128,7 +140,7 @@ class JsApi:
         }.get(kind) or (".xlsx", "Excel workbook (*.xlsx)")
         dialog = getattr(getattr(webview, "FileDialog", None), "SAVE", None) or webview.SAVE_DIALOG
         result = webview.windows[0].create_file_dialog(
-            dialog, directory=str(Path.home() / "Documents"),
+            dialog, directory=_folder(directory),
             save_filename=suggested_name or f"QuantAnalyst{ext}", file_types=(label,))
         if not result:
             return ""

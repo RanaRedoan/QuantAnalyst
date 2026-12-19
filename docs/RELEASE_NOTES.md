@@ -1,3 +1,13 @@
+## QuantAnalyst 1.8.1
+
+- Unsaved changes are kept safe on this computer; reopening the file offers to bring them back
+- Closing with unsaved changes asks where to save the log of changes (next to the data by default)
+- Open and Save boxes start in the folder of your data
+- Colourful bars in the Dataset and Codebook cards
+- A fuller About QuantAnalyst
+
+Download `QuantAnalyst-Setup-1.8.1.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.8.0
 
 - Edit the data: double-click a cell, rename, change labels, delete variables or rows

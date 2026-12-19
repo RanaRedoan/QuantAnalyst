@@ -208,3 +208,30 @@ def test_big_file_is_quick(tmp_path):
     run(ds, op="drop_rows", **{"if": "v1 == 0"})
     edit.undo(ds)
     assert time.time() - t < 8
+
+
+def test_unsaved_changes_are_kept_and_restored(tmp_path):
+    from quantanalyst.journal import Journal
+    from quantanalyst.server import State
+
+    p = _dta(tmp_path)
+    st = State()
+    st.journal = Journal(tmp_path / "recovery")
+    c = create_app(st).test_client()
+    assert "recovery" not in c.post("/api/open", json={"path": str(p)}).json
+    c.post("/api/edit", json={"op": "rename", "var": "age", "to": "age_years"})
+    c.post("/api/edit", json={"op": "compute", "name": "older", "expr": "age_years >= 30"})
+    assert len(list((tmp_path / "recovery").glob("*.json"))) == 1
+    assert c.get("/api/unsaved").json["log_path"].endswith("t changes.log")
+    # the app closed without saving: opening the file again offers the changes
+    rec = c.post("/api/open", json={"path": str(p)}).json["recovery"]
+    assert rec["n"] == 2 and rec["cmds"][0] == "rename age age_years"
+    ds = c.post("/api/recovery", json={"action": "restore"}).json["dataset"]
+    assert ds["history"]["n"] == 2 and ds["history"]["unsaved"]
+    # saving the data removes the safety copy
+    c.post("/api/data/save", json={"path": str(tmp_path / "t2.dta")})
+    assert not list((tmp_path / "recovery").glob("*.json"))
+    c.post("/api/open", json={"path": str(p)})
+    c.post("/api/edit", json={"op": "label", "var": "age", "label": "x"})
+    c.post("/api/discard")
+    assert "recovery" not in c.post("/api/open", json={"path": str(p)}).json
