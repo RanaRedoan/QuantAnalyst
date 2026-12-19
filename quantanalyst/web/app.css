@@ -222,28 +222,23 @@ button { cursor: pointer; }
 .check input, .vrow input[type=checkbox], .choice input { accent-color: var(--accent); margin: 0; }
 .opt { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 
-/* ---------- welcome ---------- */
-.welcome { min-height: 100%; display: grid; place-items: center; padding: clamp(10px, 3vh, 32px) 20px; }
-.welcome-inner { width: min(640px, 100%); text-align: center; }
-.welcome h1 { font-size: calc(var(--fs) + 10px); letter-spacing: -.02em; font-weight: 600; margin: 0 0 6px; }
-.welcome .lead { color: var(--muted); font-size: var(--fs-l); margin: 0 auto clamp(10px, 2.4vh, 22px); max-width: 520px; }
-.dropzone {
-  border: 1px dashed var(--faint); border-radius: 6px; background: var(--panel); padding: clamp(14px, 3vh, 26px) 20px clamp(12px, 2.4vh, 20px);
-}
-.dropzone.over { border-color: var(--accent); background: var(--accent-softer); }
-.dropzone .big-icon { width: 36px; height: 36px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; margin: 0 auto 8px; }
-.dropzone .big-icon .i { width: 20px; height: 20px; }
-.dropzone h2 { font-size: var(--fs-xl); margin: 0 0 2px; font-weight: 600; }
-.dropzone p { color: var(--muted); margin: 0 0 10px; }
-.formats { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; margin-top: 10px; }
-.chip-fmt { font-size: var(--fs-s); color: var(--muted); border: 1px solid var(--line-2); padding: 0 7px; border-radius: 3px; }
-.or-sample { margin-top: clamp(8px, 1.8vh, 14px); color: var(--muted); }
-.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: clamp(10px, 2.4vh, 22px); text-align: left; }
-.step { padding: 9px 11px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--panel); }
-.step b { display: flex; align-items: center; gap: 7px; font-weight: 600; margin-bottom: 2px; }
-.step .n { width: 17px; height: 17px; border-radius: 3px; background: var(--ink-2); color: var(--panel); font-size: var(--fs-xs); display: grid; place-items: center; }
-.step span { color: var(--muted); font-size: var(--fs-s); }
-.version-line { margin-top: clamp(8px, 1.6vh, 16px); color: var(--faint); font-size: var(--fs-s); }
+/* ---------- empty window (no data yet) ---------- */
+.tb.tb-hl { background: var(--accent); color: var(--on-accent); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.tb.tb-hl:hover:not([disabled]) { background: var(--accent-ink); color: var(--on-accent); border-color: var(--accent-ink); }
+.var-empty { padding: 24px 14px; text-align: center; color: var(--faint); font-size: var(--fs-s); line-height: 1.6; }
+.vhead.is-empty { opacity: .55; }
+.empty-start { display: flex; flex-direction: column; min-height: 100%; box-sizing: border-box; padding-bottom: 12px; }
+.empty-start .builder { opacity: .55; pointer-events: none; user-select: none; }
+.start-wrap { flex: 1; display: grid; place-items: center; padding: clamp(10px, 3vh, 28px) 10px; }
+.start-card { width: min(440px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: var(--shadow); padding: clamp(16px, 3vh, 26px) 26px clamp(12px, 2.2vh, 18px); text-align: center; }
+.start-card.over { border-color: var(--accent); background: var(--accent-softer); }
+.start-card .big-icon { width: 40px; height: 40px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; margin: 0 auto 10px; }
+.start-card .big-icon .i { width: 20px; height: 20px; }
+.start-card h2 { font-size: var(--fs-xl); margin: 0; font-weight: 600; }
+.start-card p { color: var(--muted); margin: 4px 0 14px; }
+.start-actions { display: flex; gap: 8px; justify-content: center; }
+.start-actions kbd { font: inherit; font-size: var(--fs-xs); opacity: .75; margin-left: 8px; }
+.start-foot { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line-2); color: var(--faint); font-size: var(--fs-s); line-height: 1.7; }
 
 /* ---------- variables pane ---------- */
 .sidebar { width: var(--sidebar); flex: none; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); min-height: 0; }

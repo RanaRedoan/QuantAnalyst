@@ -1,3 +1,11 @@
+## QuantAnalyst 1.7.5
+
+- QuantAnalyst now opens straight into the main window, empty until you open a file
+- The Open data button is highlighted so it is clear where to start
+- The old welcome page with its three guide cards is gone
+
+Download `QuantAnalyst-Setup-1.7.5.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.7.4
 
 - Codebook: the question is no longer shown twice for Excel and CSV files
