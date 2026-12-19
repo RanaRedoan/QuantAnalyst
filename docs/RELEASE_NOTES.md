@@ -1,3 +1,13 @@
+## QuantAnalyst 1.8.0
+
+- Edit the data: double-click a cell, rename, change labels, delete variables or rows
+- Undo and redo every change (Ctrl+Z, Ctrl+Y)
+- New variables from a formula, from conditions (if / else), or by recoding (Ctrl+G)
+- Log of changes (Ctrl+L), saved as a .log file or in the project
+- Save data as Stata, SPSS, Excel or CSV, with labels (Ctrl+Shift+D)
+
+Download `QuantAnalyst-Setup-1.8.0.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.7.6
 
 - Cleaner start window: the sample data link is gone (still in File › Open sample data)

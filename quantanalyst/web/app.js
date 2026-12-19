@@ -55,6 +55,10 @@ const ICON = {
   copy: '<svg class="i" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="1.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/></svg>',
   check: '<svg class="i" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   caret: '<svg class="i" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  undo: '<svg class="i" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
+  redo: '<svg class="i" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>',
+  trash: '<svg class="i" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12.5h8L17 7M10.5 11v5M13.5 11v5"/></svg>',
+  log: '<svg class="i" viewBox="0 0 24 24"><path d="M8 6h11M8 12h11M8 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>',
   logo: '<svg viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="7" fill="currentColor"/><rect x="8.5" y="15" width="3.6" height="9" rx="1" fill="#fff"/><rect x="14.2" y="8" width="3.6" height="16" rx="1" fill="#fff" opacity=".92"/><rect x="19.9" y="12" width="3.6" height="12" rx="1" fill="#fff" opacity=".8"/></svg>',
 };
 
@@ -157,11 +161,17 @@ function menus() {
       { label: "Save project", key: "Ctrl+S", cmd: "save", off: !has },
       { label: "Save project as…", key: "Ctrl+Shift+S", cmd: "save-as", off: !has },
       "-",
+      { label: "Save data as…", key: "Ctrl+Shift+D", cmd: "save-data", off: !has },
+      { label: "Save log of changes…", cmd: "save-log", off: !has || !hist().n },
+      "-",
       { label: "Export tables to Excel…", key: "Ctrl+E", cmd: "export", off: !tables },
       "-",
       { label: "Close data", cmd: "close", off: !has },
     ] },
     { label: "Edit", items: [
+      { label: hist().undo ? `Undo: ${hist().undo}` : "Undo", key: "Ctrl+Z", cmd: "undo", off: !has || !hist().undo },
+      { label: hist().redo ? `Redo: ${hist().redo}` : "Redo", key: "Ctrl+Y", cmd: "redo", off: !has || !hist().redo },
+      "-",
       { label: "Copy all tables", key: "Ctrl+Shift+C", cmd: "copy", off: !tables },
       { label: "Clear all tables", cmd: "clear-tables", off: !S.rows.length && !S.cols.length },
       { label: "Clear ticked variables", cmd: "clear-checked", off: !anyChecked },
@@ -173,6 +183,7 @@ function menus() {
       { label: "Tables & tests", key: "Ctrl+2", cmd: "view-analyze", check: has && S.view === "analyze", off: !has },
       "-",
       { label: "Show value labels", cmd: "labels", check: S.labels, off: !has },
+      { label: "Log of changes", key: "Ctrl+L", cmd: "log", check: has && EDIT.logOpen, off: !has },
       "-",
       { head: "Theme" },
       { label: "Light", cmd: "theme-light", check: PREFS.theme === "light" },
@@ -184,6 +195,14 @@ function menus() {
       { label: `Reset text size (${PREF_DEFAULTS.fs}px)`, key: "Ctrl+0", cmd: "font-reset" },
     ] },
     { label: "Data", items: [
+      { label: "New variable (formula)…", key: "Ctrl+G", cmd: "compute", off: !has },
+      { label: "New variable from conditions (if / else)…", cmd: "compute-cases", off: !has },
+      { label: "Recode…", cmd: "recode", off: !has },
+      "-",
+      { label: "Rename and labels…", cmd: "edit-var", off: !has || !(S.selected || anyChecked) },
+      { label: "Delete variables…", cmd: "delete-vars", off: !has || !(S.selected || anyChecked) },
+      { label: "Delete rows…", cmd: "delete-rows", off: !has },
+      "-",
       { label: "Define multiple response…", cmd: "mr", off: !has },
       { label: "Multiple response from answer codes…", cmd: "mr-split", off: !has },
       { label: "Manage multiple-response sets…", cmd: "mr-manage", off: !has || !(S.ds.mr_sets || []).length },
@@ -256,8 +275,8 @@ function closeMenu(keep) {
 // every menu item, toolbar button and shortcut goes through here
 function run(cmd) {
   const C = {
-    open: () => openFile("any"), "open-project": () => openFile("project"), sample: loadSample,
-    save: () => saveProject(false), "save-as": () => saveProject(true), export: exportDialog, close: closeData,
+    open: () => guardUnsaved(() => openFile("any")), "open-project": () => guardUnsaved(() => openFile("project")), sample: () => guardUnsaved(loadSample),
+    save: () => saveProject(false), "save-as": () => saveProject(true), export: exportDialog, close: () => guardUnsaved(closeData),
     copy: () => copyTables(S.results.filter((t) => t.kind !== "error" && flagsOf(t).table)),
     "clear-tables": () => { S.rows = []; S.cols = []; S.models = []; S.results = []; rebuild(); },
     "clear-checked": () => { S.checked.clear(); renderSidebar(); },
@@ -279,6 +298,7 @@ function run(cmd) {
     "pane-drawer": () => { S.panes.drawer = !S.panes.drawer; render(); },
     "reset-layout": resetLayout,
     guide: guideDialog, updates: () => checkUpdate(true), contact: contact, about: aboutDialog,
+    ...editCommands(),
   };
   const f = C[cmd];
   if (f) Promise.resolve(f()).catch(fail);
@@ -398,6 +418,7 @@ function wireGlobal() {
   $("#footer-version").textContent = `Version ${S.info?.version || ""}`;
   $("#dev-link").onclick = (e) => { if (desktop()) { e.preventDefault(); contact(); } };
   $("#toolbar").addEventListener("click", (e) => { const b = e.target.closest("[data-cmd]"); if (b && !b.disabled) run(b.dataset.cmd); });
+  $("#status-log").onclick = () => run("log");
   $("#file-input").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) upload(f); };
   document.addEventListener("mousedown", (e) => {
     if (MENU_OPEN >= 0 && !e.composedPath().some((el) => el.id === "menu" || el.id === "menubar")) closeMenu();
@@ -405,6 +426,7 @@ function wireGlobal() {
   window.addEventListener("blur", () => MENU_OPEN >= 0 && closeMenu());
   window.addEventListener("resize", () => MENU_OPEN >= 0 && closeMenu());
   document.addEventListener("keydown", (e) => {
+    if (editKeys(e)) return;
     const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     const keys = {
       o: "open", s: e.shiftKey ? "save-as" : "save", e: "export", 1: "view-data", 2: "view-analyze",
@@ -416,7 +438,7 @@ function wireGlobal() {
       e.preventDefault(); return run(keys[k]);
     }
     if (e.key === "F1") { e.preventDefault(); return run("guide"); }
-    if (e.key === "Escape") { if (MENU_OPEN >= 0) closeMenu(); else closeModal(true); }
+    if (e.key === "Escape") { if ($("#ctx")) $("#ctx").remove(); else if (MENU_OPEN >= 0) closeMenu(); else if ($(".modal-back")) closeModal(true); else if (EDIT.selRows.size) { EDIT.selRows.clear(); drawGrid(); status(); } }
   });
   // drop a file anywhere
   let depth = 0;
@@ -554,13 +576,15 @@ async function saveProject(as) {
       let path = !as && S.projectPath;
       if (!path) path = await window.pywebview.api.save_path(`${base}.qap`, "qap");
       if (!path) return;
-      await api("/api/project/save", { path, ui: uiState() });
+      const saved = await api("/api/project/save", { path, ui: uiState() });
+      if (saved.dataset) { S.ds = saved.dataset; renderLogPane(); }
       S.projectPath = path;
       status(`Project saved: ${path}`);
       toast(`Saved ${path.split(/[\\/]/).pop()}. Open it later to carry on from here.`);
     } else {
       const r = await api("/api/project/save", { ui: uiState(), filename: `${base}.qap` }, { raw: true });
       download(await r.blob(), `${base}.qap`);
+      S.ds.history.unsaved = false; renderLogPane();
       toast(`Saved ${base}.qap. Open it later to carry on from here.`);
     }
     renderFileInfo();
@@ -642,7 +666,10 @@ function render() {
   $("#open-label").textContent = has ? "Open" : "Open data";
   $("#toolbar [data-cmd=open]").classList.toggle("tb-hl", !has);
   document.querySelectorAll("#toolbar [data-needs]").forEach((b) => {
-    b.disabled = b.dataset.needs === "ds" ? !has : !S.results.some((t) => t.kind !== "error" && flagsOf(t).table);
+    const nd = b.dataset.needs;
+    b.disabled = nd === "ds" ? !has : nd === "undo" ? !has || !hist().undo : nd === "redo" ? !has || !hist().redo
+      : !S.results.some((t) => t.kind !== "error" && flagsOf(t).table);
+    if (nd === "undo" || nd === "redo") b.title = `${nd === "undo" ? "Undo" : "Redo"}${has && hist()[nd] ? ": " + hist()[nd] : ""} (Ctrl+${nd === "undo" ? "Z" : "Y"})`;
   });
   document.querySelectorAll("#toolbar [data-cmd=view-data]").forEach((b) => b.classList.toggle("on", has && S.view === "data"));
   document.querySelectorAll("#toolbar [data-cmd=view-analyze]").forEach((b) => b.classList.toggle("on", has && S.view === "analyze"));
@@ -650,6 +677,7 @@ function render() {
   $("#sidebar").hidden = !S.panes.sidebar;
   $("#rs-sidebar").hidden = !S.panes.sidebar;
   $("#weight-box").hidden = !has;
+  renderLogPane();
   if (!has) { $("#drawer").hidden = true; $("#rs-drawer").hidden = true; return renderWelcome(); }
   renderWeight();
   renderSidebar();
@@ -877,6 +905,7 @@ function renderVarList() {
       e.dataTransfer.setData("text/qa-vars", JSON.stringify(many)); e.dataTransfer.effectAllowed = "copy"; el.classList.add("dragging");
     };
     el.ondragend = () => el.classList.remove("dragging");
+    el.oncontextmenu = (e) => { if (!isMR(own)) varMenu(e, own); };
   });
   renderSelbar();
 }
@@ -1146,7 +1175,7 @@ function renderData() {
           <button data-l="1" class="${S.labels ? "on" : ""}">Labels</button>
           <button data-l="0" class="${!S.labels ? "on" : ""}">Codes</button>
         </span>
-        <span class="muted grid-note">${ds.file_label ? esc(ds.file_label) + " · " : ""}Click a column header for its properties.</span>
+        <span class="muted grid-note">${ds.file_label ? esc(ds.file_label) + " · " : ""}Click a header for its properties · double-click a cell to edit · right-click for more</span>
         <span class="spacer"></span>
         <button class="btn btn-sm btn-primary" id="go-analyze">Make tables ${ICON.arrow}</button>
       </div>
@@ -1166,6 +1195,7 @@ function renderData() {
   let raf = 0;
   sc.onscroll = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(drawGrid); };
   new ResizeObserver(() => drawGrid()).observe(sc);
+  wireGridEditing();
   drawGrid();
 }
 
@@ -1201,11 +1231,11 @@ function drawGrid() {
   for (let i = r0; i <= r1; i++) {
     const chunk = gridCache.get(`${S.labels}:${Math.floor(i / CHUNK)}`);
     const row = chunk ? chunk[i % CHUNK] : null;
-    b += `<div class="grow" style="top:${HEAD_H + i * RH}px;height:${RH}px;line-height:${RH}px;width:${NUM_W + S.ds.n_cols * COL_W}px"><div class="gnum">${i + 1}</div>`;
+    b += `<div class="grow${EDIT.selRows.has(i) ? " rsel" : ""}" style="top:${HEAD_H + i * RH}px;height:${RH}px;line-height:${RH}px;width:${NUM_W + S.ds.n_cols * COL_W}px"><div class="gnum" data-r="${i}" title="Click to select · Shift/Ctrl+click for several · right-click to delete">${i + 1}</div>`;
     for (let j = c0; j <= c1; j++) {
       const val = row ? row[j] : "";
       const sel = S.selected === vars[j].name ? " sel" : "";
-      b += `<div class="gc${numeric[j] ? " num" : ""}${labelled[j] ? " lab" : ""}${row && val === "" ? " na" : ""}${sel}" style="left:${NUM_W + j * COL_W}px;width:${COL_W}px;height:${RH}px">${row ? (val === "" ? "." : esc(val)) : ""}</div>`;
+      b += `<div class="gc${numeric[j] ? " num" : ""}${labelled[j] ? " lab" : ""}${row && val === "" ? " na" : ""}${sel}" data-r="${i}" data-c="${j}" style="left:${NUM_W + j * COL_W}px;width:${COL_W}px;height:${RH}px">${row ? (val === "" ? "." : esc(val)) : ""}</div>`;
     }
     b += "</div>";
   }
@@ -1262,9 +1292,9 @@ async function renderDrawer() {
       <span class="vicon k-${v.kind}">${ICON[v.kind]}</span>
       <div style="flex:1;min-width:0"><h3>${esc(v.title)}</h3><div class="mono muted">${esc(v.name)}</div></div>
     </div>
+    ${drawerEditHTML(v)}
     <div class="drawer-sec">
       <table class="props">
-        <tr><td>Name</td><td class="mono">${esc(v.name)}</td></tr>
         <tr><td>Storage</td><td class="mono">${esc(v.dtype || "")}</td></tr>
         <tr><td>Answered</td><td>${nf0.format(valid)}</td></tr>
         <tr><td>Missing</td><td>${nf0.format(v.n_missing)}</td></tr>
@@ -1286,6 +1316,7 @@ async function renderDrawer() {
     <div class="drawer-sec"><button class="btn btn-primary" id="dr-analyze" style="width:100%;justify-content:center">Make a table for this ${ICON.arrow}</button></div>
     </div>`;
   $("#dr-close").onclick = () => { S.selected = null; renderVarList(); drawGrid(); renderDrawer(); };
+  wireDrawerEdit(v);
   $("#kind-sel").onchange = async (e) => {
     try {
       S.ds = (await api(`/api/variable/${encodeURIComponent(name)}/kind`, { kind: e.target.value })).dataset;
@@ -2346,7 +2377,10 @@ function guideDialog() {
       <li><b>Select-all questions</b>: tick the option variables (1/0 or Yes/No) (filter by the question's stem, then tick all shown) and choose “Combine as multiple response”. For one variable with codes like “1 3 5”, use “Split codes”.</li>
       <li><b>Charts</b>: click “Chart” on a table to open its recommended chart (Graphics › Open all charts opens every one).</li>
       <li><b>Export</b>: on each table choose table, chart or table + chart; explanations and test results have their own “Include in export” box.</li>
-      <li><b>Save project</b> (Ctrl+S) to stop and carry on later from the same place.</li>
+      <li><b>Edit the data</b>: double-click a cell to change it; rename a variable or change its labels in the Properties pane; right-click a column or a row number to delete it. Every change can be undone (Ctrl+Z) and is written in the log (Ctrl+L).</li>
+      <li><b>New variables</b> (Ctrl+G): a formula such as <span class="mono">income / hh_size</span> or <span class="mono">age >= 18 & sex == "Female"</span>, different values for different rows (If / else), or Data › Recode for groups such as 18/24 → 1.</li>
+      <li><b>Save data as</b> (Ctrl+Shift+D) writes the changed data to a new Stata, SPSS, Excel or CSV file. The file you opened is not changed.</li>
+      <li><b>Save project</b> (Ctrl+S) to stop and carry on later from the same place. It keeps your changes too, and makes them again on the original file when you open it.</li>
     </ul>`, `<button class="btn btn-primary" data-close>Got it</button>`), null, null, "wide");
 }
 

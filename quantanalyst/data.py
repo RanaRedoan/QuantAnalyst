@@ -154,7 +154,13 @@ class Dataset:
             "weight": self.weight,
             "variables": [self._var_info(v) for n, v in self.variables.items() if n not in self.hidden],
             "mr_sets": [self.mr_info(k) for k in self.mr_sets],
+            "history": self._history_info(),
         }
+
+    def _history_info(self) -> dict:
+        from . import edit, save  # edit and save import this module
+
+        return {**edit.history_info(self), "format": save.original_format(self)}
 
     def _var_info(self, v: Variable) -> dict:
         d = v.as_dict()
@@ -308,7 +314,7 @@ class Dataset:
     def _drop_grouped(self, name: str):
         new = self.grouped.pop(name, None)
         if new:
-            self.df.drop(columns=[new], inplace=True)
+            self.df = self.df.drop(columns=[new])
             self.variables.pop(new, None)
             self.hidden.discard(new)
 
