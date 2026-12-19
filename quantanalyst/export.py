@@ -43,7 +43,10 @@ def write(target, tables: list[dict], display: str = "both", pct: str = "c",
     wb = Workbook()
     contents = wb.active
     contents.title = "Contents"
-    _contents_header(contents, dataset_name, display, pct)
+    # a table can have its own Show / Percent of (set on its card); the contents then says so
+    mixed = any((t.get("display") or display, t.get("pct") or pct) != (display, pct)
+                for t in tables if t.get("value_type") == "counts")
+    _contents_header(contents, dataset_name, display, pct, mixed)
     used = {"Contents"}
     # every table sheet keeps column A and row 1 empty as a margin: the table starts in B2
     if layout == "single":
@@ -51,14 +54,14 @@ def write(target, tables: list[dict], display: str = "both", pct: str = "c",
         row = 2
         for i, t in enumerate(tables, start=1):
             start = row
-            row = write_table(_Margin(ws), t, row, i, display, pct, decimals) + 3
+            row = write_table(_Margin(ws), t, row, i, t.get("display") or display, t.get("pct") or pct, decimals) + 3
             _contents_line(contents, i, t, f"'Tables'!B{start}")
         _fit_columns(ws)
     else:
         for i, t in enumerate(tables, start=1):
             name = _sheet_name(f"T{i} {t.get('title', '')}", used)
             ws = wb.create_sheet(name)
-            write_table(_Margin(ws), t, 2, i, display, pct, decimals)
+            write_table(_Margin(ws), t, 2, i, t.get("display") or display, t.get("pct") or pct, decimals)
             _fit_columns(ws)
             _contents_line(contents, i, t, f"'{name}'!B2")
     _print_setup(contents)
@@ -87,10 +90,12 @@ class _Margin:
         return getattr(self._ws, name)
 
 
-def _contents_header(ws, dataset_name, display, pct):
+def _contents_header(ws, dataset_name, display, pct, mixed=False):
     """The first page: a centred title block over the list of tables."""
     shown = {"both": f"Counts and {PCT_NAMES[pct].lower()}", "n": "Counts",
              "pct": PCT_NAMES[pct]}[display]
+    if mixed:
+        shown = "As chosen for each table"
     lines = [("QuantAnalyst tables", Font(size=14, bold=True, color=INK))]
     if dataset_name:
         lines.append((f"Data: {dataset_name}", Font(color=INK)))
