@@ -14,7 +14,7 @@ from pathlib import Path
 from flask import Flask, jsonify, request, send_file, send_from_directory
 from flask.json.provider import DefaultJSONProvider
 
-from . import APP_NAME, __version__, edit, export, expr, project, regression, save, stats, tables
+from . import APP_NAME, __version__, edit, export, expr, journal, project, regression, save, stats, tables
 from .data import EXTENSIONS, FORMATS, KIND_NAMES, DataError, Dataset, excel_sheets, load
 from .sample import sample_dataset
 
@@ -29,6 +29,8 @@ class State:
         self.pending: dict[str, tuple[str, str]] = {}  # token -> (path, display name)
         self.upload_dir = Path(tempfile.mkdtemp(prefix="quantanalyst-"))
         self.startup_project: str | None = None
+        # unsaved changes are copied here after every change (the desktop app sets the folder)
+        self.journal = journal.Journal(None)
 
 
 class JSONProvider(DefaultJSONProvider):
@@ -65,6 +67,13 @@ def create_app(state: State | None = None) -> Flask:
     app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 ** 3
     st = state or State()
     app.config["QA_STATE"] = st
+
+    def opened_info(d: Dataset, **extra):
+        """The dataset for the window, plus any unsaved changes from an earlier session."""
+        rec = st.journal.pending(d)
+        if rec:
+            extra["recovery"] = {k: rec[k] for k in ("n", "written", "cmds")}
+        return jsonify(dataset=d.info(), **extra)
 
     def ds() -> Dataset:
         if st.ds is None:
@@ -117,8 +126,10 @@ def create_app(state: State | None = None) -> Flask:
             except PermissionError:
                 raise DataError("The project could not be saved there. Choose another folder.") from None
             edit.mark_saved(ds())
+            st.journal.update(ds())
             return jsonify(saved=path, dataset=ds().info())
         edit.mark_saved(ds())
+        st.journal.update(ds())
         return send_file(io.BytesIO(content.encode("utf-8")), as_attachment=True,
                          download_name=body.get("filename") or "QuantAnalyst project.qap",
                          mimetype="application/json")
@@ -142,7 +153,7 @@ def create_app(state: State | None = None) -> Flask:
             warnings = project.apply(new, proj)
             with st.lock:
                 st.ds = new
-            return jsonify(project=proj, dataset=new.info(), warnings=warnings)
+            return opened_info(new, project=proj, warnings=warnings)
         data = project.find_data(proj, where)
         if not data:
             return jsonify(project=proj, missing_data=proj["data"].get("name") or "the data file")
@@ -150,7 +161,7 @@ def create_app(state: State | None = None) -> Flask:
         warnings = project.apply(new, proj)
         with st.lock:
             st.ds = new
-        return jsonify(project=proj, dataset=new.info(), warnings=warnings)
+        return opened_info(new, project=proj, warnings=warnings)
 
     @app.post("/api/project/apply")
     def project_apply():
@@ -158,7 +169,7 @@ def create_app(state: State | None = None) -> Flask:
         proj = (request.get_json(force=True) or {}).get("project") or {}
         d = ds()
         warnings = project.apply(d, proj)
-        return jsonify(dataset=d.info(), warnings=warnings)
+        return opened_info(d, warnings=warnings)
 
     # ---- opening data --------------------------------------------------------------------
     def _open(path: str, name: str, sheet: str | None = None):
@@ -173,7 +184,7 @@ def create_app(state: State | None = None) -> Flask:
             raise DataError("This file has no columns of data.")
         with st.lock:
             st.ds = new
-        return jsonify(dataset=new.info())
+        return opened_info(new)
 
     @app.post("/api/upload")
     def upload():
@@ -205,7 +216,7 @@ def create_app(state: State | None = None) -> Flask:
     def sample():
         with st.lock:
             st.ds = sample_dataset()
-            return jsonify(dataset=st.ds.info())
+            return opened_info(st.ds)
 
     @app.post("/api/close")
     def close():
@@ -292,6 +303,7 @@ def create_app(state: State | None = None) -> Flask:
         d = ds()
         with st.lock:
             result = edit.apply(d, request.get_json(force=True) or {})
+            st.journal.update(d)
         return jsonify(dataset=d.info(), **result)
 
     @app.post("/api/undo")
@@ -299,6 +311,7 @@ def create_app(state: State | None = None) -> Flask:
         d = ds()
         with st.lock:
             result = edit.undo(d)
+            st.journal.update(d)
         return jsonify(dataset=d.info(), **result)
 
     @app.post("/api/redo")
@@ -306,17 +319,46 @@ def create_app(state: State | None = None) -> Flask:
         d = ds()
         with st.lock:
             result = edit.redo(d)
+            st.journal.update(d)
         return jsonify(dataset=d.info(), **result)
+
+    def default_log_path() -> str:
+        """Next to the data file: "<data> changes.log" (only for files opened from a folder)."""
+        d = st.ds
+        if not d or not d.path or Path(d.path).parent == st.upload_dir:
+            return ""
+        base = Path(d.name.split(" · ")[0]).stem
+        return str(Path(d.path).with_name(f"{base} changes.log"))
+
+    @app.post("/api/recovery")
+    def recovery():
+        """restore: make the changes from the earlier session again · discard: forget them."""
+        d = ds()
+        action = (request.get_json(force=True) or {}).get("action")
+        with st.lock:
+            if action == "restore":
+                warnings = st.journal.restore(d)
+                return jsonify(dataset=d.info(), warnings=warnings)
+            st.journal.discard(d)
+        return jsonify(dataset=d.info())
+
+    @app.post("/api/discard")
+    def discard_changes():
+        """The user chose not to keep the unsaved changes (closing the data or the window)."""
+        if st.ds:
+            st.journal.discard(st.ds)
+        return jsonify(ok=True)
 
     @app.get("/api/unsaved")
     def unsaved():
         """Asked by the window frame before it closes."""
-        return jsonify(unsaved=bool(st.ds) and edit.unsaved(st.ds),
+        return jsonify(unsaved=bool(st.ds) and edit.unsaved(st.ds), log_path=default_log_path(),
                        n=len(edit.log_entries(st.ds)) if st.ds else 0)
 
     @app.get("/api/log")
     def log_list():
-        return jsonify(entries=edit.log_entries(ds()), text=edit.log_text(ds(), __version__))
+        return jsonify(entries=edit.log_entries(ds()), text=edit.log_text(ds(), __version__),
+                       log_path=default_log_path())
 
     @app.post("/api/log/save")
     def log_save():
@@ -398,6 +440,7 @@ def create_app(state: State | None = None) -> Flask:
             with st.lock:
                 notes = save.write(d, path, fmt, labels_as_text)
                 edit.mark_saved(d)
+                st.journal.update(d)
             log_path = None
             if body.get("with_log"):
                 log_path = str(Path(path).with_suffix(".log"))

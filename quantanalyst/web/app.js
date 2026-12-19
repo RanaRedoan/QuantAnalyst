@@ -472,8 +472,9 @@ let PENDING_PROJECT = null; // a project waiting for its data file
 async function openFile(kind = "any") {
   if (desktop()) {
     try {
-      const path = await window.pywebview.api.open_file(kind === "project" ? "project" : "data");
+      const path = await window.pywebview.api.open_file(kind === "project" ? "project" : "data", workFolder());
       if (!path) return;
+      rememberFolder(path);
       if (path.toLowerCase().endsWith(".qap")) return openProjectPath(path);
       await opened(api("/api/open", { path }), path.split(/[\\/]/).pop());
     } catch (e) { fail(e); }
@@ -506,10 +507,11 @@ async function opened(promise, name) {
       const applied = await api("/api/project/apply", { project: proj });
       setDataset(applied.dataset, true, true);
       await restoreUi(proj, applied.warnings);
-      return;
+      return offerRecovery(applied);
     }
     S.projectPath = "";
     setDataset(res.dataset, true);
+    offerRecovery(res);
   } catch (e) { fail(e); render(); }
 }
 
@@ -530,8 +532,10 @@ async function projectOpened(res, path) {
     return;
   }
   S.projectPath = path;
+  rememberFolder(path);
   setDataset(res.dataset, true, true);
   await restoreUi(res.project, res.warnings);
+  offerRecovery(res);
 }
 
 async function restoreUi(proj, warnings) {
@@ -574,7 +578,7 @@ async function saveProject(as) {
   try {
     if (desktop()) {
       let path = !as && S.projectPath;
-      if (!path) path = await window.pywebview.api.save_path(`${base}.qap`, "qap");
+      if (!path) path = await window.pywebview.api.save_path(`${base}.qap`, "qap", workFolder());
       if (!path) return;
       const saved = await api("/api/project/save", { path, ui: uiState() });
       if (saved.dataset) { S.ds = saved.dataset; renderLogPane(); }
@@ -600,7 +604,7 @@ function download(blob, name) {
 async function loadSample() {
   showBusy("Opening the sample data…");
   S.projectPath = "";
-  try { setDataset((await api("/api/sample", {})).dataset, true); } catch (e) { fail(e); render(); }
+  try { const res = await api("/api/sample", {}); setDataset(res.dataset, true); offerRecovery(res); } catch (e) { fail(e); render(); }
 }
 
 async function closeData() {
@@ -1279,7 +1283,7 @@ async function renderDrawer() {
   } else if (v.top) {
     const max = Math.max(...v.top.map((t) => t.pct || 0), 1);
     body = `<div class="drawer-sec"><h4>Answers</h4><div class="bars">
-      ${v.top.map((t) => `<div class="bar-row"><span class="lbl" title="${esc(t.label)}">${esc(t.label)}</span><span class="val">${fmtP(t.pct)}</span>
+      ${v.top.map((t, ti) => `<div class="bar-row" style="--c:${colors()[ti % colors().length]}"><span class="lbl" title="${esc(t.label)}">${esc(t.label)}</span><span class="val">${fmtP(t.pct)}</span>
         <div class="bar-track"><div class="bar-fill" style="width:${(100 * (t.pct || 0)) / max}%"></div></div></div>`).join("")}
     </div>${v.n_unique > v.top.length ? `<p class="hint">Showing ${v.top.length} of ${nf0.format(v.n_unique)} answers.</p>` : ""}</div>`;
   }
@@ -1533,6 +1537,7 @@ async function wireGuide() {
         <div><b>${ov.answered_pct === null ? "–" : fmtP(ov.answered_pct)}</b><span>of cells answered</span></div>
       </div>
       <div class="kinds">${types}</div>
+      <div class="kind-bar" title="Variables by type">${["categorical", "numeric", "text", "date"].filter((x) => k[x]).map((x) => `<span class="k-${x}" style="flex:${k[x]}"></span>`).join("")}</div>
       <table class="props ov-props">
         ${ov.with_label || ov.with_value_labels ? `<tr><td>Labelled</td><td>${nf0.format(ov.with_label)} of ${nf0.format(nv)}${ov.with_value_labels ? ` · ${nf0.format(ov.with_value_labels)} with value labels` : " · no value labels"}</td></tr>` : ""}
         <tr><td>No missing values</td><td>${plural(ov.complete_vars, "variable")}</td></tr>
@@ -1541,7 +1546,7 @@ async function wireGuide() {
       </table>
       ${ov.most_missing.length ? `<h4 class="ov-h" title="Questions skipped by design (skip patterns) are often the reason">Most missing <span>% of the ${nf0.format(ds.n_rows)} rows with no answer</span></h4>
         <div class="miss-list">${ov.most_missing.map((m) => `<button class="miss-row" data-cb="${esc(m.name)}" title="${esc(m.title)}: ${nf0.format(m.n_missing)} missing. Show in the codebook">
-          <span class="mono">${esc(m.name)}</span><span class="miss-track"><span style="width:${m.pct}%"></span></span><span class="miss-val">${fmtP(m.pct)}</span></button>`).join("")}</div>` : `<h4 class="ov-h">Missing values</h4><p class="hint">Every variable is answered in every row.</p>`}
+          <span class="mono">${esc(m.name)}</span><span class="miss-track"><span class="${m.pct >= 75 ? "sev-h" : m.pct >= 40 ? "sev-m" : "sev-l"}" style="width:${m.pct}%"></span></span><span class="miss-val">${fmtP(m.pct)}</span></button>`).join("")}</div>` : `<h4 class="ov-h">Missing values</h4><p class="hint">Every variable is answered in every row.</p>`}
       ${checks.length ? `<h4 class="ov-h">Worth checking</h4><ul class="ov-checks">${checks.join("")}</ul>` : ""}
     </div>`;
   box.querySelectorAll("[data-cb]").forEach((b) => b.onclick = () => showCodebook(b.dataset.cb));
@@ -1637,7 +1642,7 @@ async function showCodebook(name) {
   } else if (rows.length) {
     body = `${c.top ? `<p class="hint cb-note">${nf0.format(c.n_unique)} distinct answers; the ${rows.length} most common are shown.</p>` : ""}
       <table class="cb-codes"><thead><tr>${coded ? "<th>Code</th>" : ""}<th>${coded ? "Label" : "Value"}</th><th class="n">N</th><th class="n">% of valid</th></tr></thead><tbody>
-      ${rows.map((r) => `<tr>${coded ? `<td class="mono">${esc(r.code)}</td>` : ""}<td>${coded ? (r.label ? esc(r.label) : `<span class="muted">no label</span>`) : esc(r.label || r.code)}</td>
+      ${rows.map((r, ri) => `<tr style="--c:${colors()[ri % colors().length]}">${coded ? `<td class="mono">${esc(r.code)}</td>` : ""}<td>${coded ? (r.label ? esc(r.label) : `<span class="muted">no label</span>`) : esc(r.label || r.code)}</td>
         <td class="n">${nf0.format(r.n)}</td><td class="n pc"><span class="cb-bar" style="width:${(100 * r.n) / max}%"></span><span>${r.pct === null ? "–" : fmtP(r.pct)}</span></td></tr>`).join("")}
       </tbody></table>`;
   } else body = `<p class="hint">No answers.</p>`;
@@ -2323,7 +2328,7 @@ async function doExport(list, layout) {
   const body = { tables, display: S.display, pct: S.pct, layout, filename, decimals: PREFS.decimals };
   try {
     if (desktop()) {
-      const path = await window.pywebview.api.save_path(filename, "xlsx");
+      const path = await window.pywebview.api.save_path(filename, "xlsx", workFolder());
       if (!path) return;
       await api("/api/export", { ...body, path });
       status(`Exported ${plural(list.length, "table")} to ${path}`);
@@ -2388,10 +2393,11 @@ function aboutDialog() {
   modal(dlg("About QuantAnalyst", `
     <div style="display:flex;gap:14px;align-items:flex-start">
       <span class="about-logo">${ICON.logo}</span>
-      <div><p style="margin:0 0 6px;color:var(--ink)"><b>QuantAnalyst ${esc(S.info?.version || "")}</b><br>Easy analysis of any data file: spreadsheets, Stata, SPSS and more. Works offline; your data stays on this computer.</p>
+      <div><p style="margin:0 0 8px;color:var(--ink)"><b>QuantAnalyst ${esc(S.info?.version || "")}</b></p>
+        <p class="about-text">QuantAnalyst turns any data file into clear tables, charts and tests, without the internet. Open Excel, CSV, Stata, SPSS, SAS or JSON files with their labels. Browse and edit the data with undo and a log of every change, make new variables with formulas or recodes, and save the data as Stata, SPSS, Excel or CSV. Make frequency tables, crosstabs, multiple-response tables, summaries, charts, suggested tests and regressions, each explained in plain words, and export them to Excel. Projects let you stop and carry on later. Your data never leaves this computer.</p>
         <p style="margin:0">Developed by Rana Redoan<br><button class="link" id="ab-mail">redoanhossain630@gmail.com</button> · <button class="link" id="ab-gh">GitHub</button><br>Free and open source (MIT licence).</p></div>
     </div>`, `<button class="btn btn-primary" data-close>Close</button>`),
-  (m) => { $("#ab-mail", m).onclick = contact; $("#ab-gh", m).onclick = () => openUrl("https://github.com/RanaRedoan/QuantAnalyst"); });
+  (m) => { $("#ab-mail", m).onclick = contact; $("#ab-gh", m).onclick = () => openUrl("https://github.com/RanaRedoan/QuantAnalyst"); }, null, "wide");
 }
 
 // ---------------------------------------------------------------- regression (Statistics › Regression…)

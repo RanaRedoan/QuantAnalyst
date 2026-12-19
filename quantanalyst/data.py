@@ -160,7 +160,10 @@ class Dataset:
     def _history_info(self) -> dict:
         from . import edit, save  # edit and save import this module
 
-        return {**edit.history_info(self), "format": save.original_format(self)}
+        folder = str(Path(self.path).parent) if self.path else ""
+        if Path(folder).name.startswith("quantanalyst-"):
+            folder = ""  # a dropped file's temporary copy: not a folder the user knows
+        return {**edit.history_info(self), "format": save.original_format(self), "folder": folder}
 
     def _var_info(self, v: Variable) -> dict:
         d = v.as_dict()

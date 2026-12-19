@@ -50,37 +50,86 @@ async function undoRedo(which) {
   } catch (e) { fail(e); }
 }
 
-// changes that are only in the window (not in a saved data file or project) are lost on close
+// ---------------------------------------------------------------- folders: file boxes open where the data is
+let LAST_DIR = "";
+const folderOf = (p) => (p && /[\\/]/.test(p) ? p.replace(/[\\/][^\\/]*$/, "") : "");
+function rememberFolder(path) { const f = folderOf(path); if (f) LAST_DIR = f; }
+// the folder of the open project or data file, else the last folder a file was opened from
+function workFolder() { return folderOf(S.projectPath) || (S.ds && S.ds.history && S.ds.history.folder) || LAST_DIR; }
+
+// ---------------------------------------------------------------- unsaved changes
+// Every change is also kept in a safety copy on this computer until the data or a project is saved.
+// Leaving the data with unsaved changes asks first, and offers to save the log where the user wants.
+function keepChangesDialog(title, leaveLabel, onLeave) {
+  const n = hist().n;
+  modal(dlg(title, `
+    <p>You changed the data (${plural(n, "change")}) and have not saved it. Save the data as a new file, or save a project: a project keeps the changes as steps and makes them again when you open it.</p>
+    <label class="check"><input type="checkbox" id="kc-log" checked> ${desktop() ? "Save the log of changes to" : "Download the log of changes"}</label>
+    ${desktop() ? `<div class="path-row"><input class="input mono" id="kc-path" spellcheck="false"><button class="btn btn-sm" id="kc-browse">Change…</button></div>` : ""}
+    <p class="hint">Not sure? The changes are also kept safe on this computer: open the same data file again and QuantAnalyst offers to bring them back.</p>`,
+  `<span class="left"><button class="btn btn-danger-text" id="kc-leave">${leaveLabel}</button></span>
+   <button class="btn" data-close>Cancel</button>
+   <button class="btn" id="kc-proj">Save project…</button>
+   <button class="btn btn-primary" id="kc-data">Save data as…</button>`),
+  async (m) => {
+    const box = $("#kc-path", m), on = $("#kc-log", m);
+    if (box) {
+      try { box.value = (await api("/api/unsaved")).log_path || ""; } catch (e) { /* no default */ }
+      if (!box.value) box.value = (workFolder() ? workFolder() + "\\" : "") + `${dataBase()} changes.log`;
+      on.onchange = () => { box.disabled = $("#kc-browse", m).disabled = !on.checked; };
+      $("#kc-browse", m).onclick = async () => {
+        const p = await window.pywebview.api.save_path(box.value.split(/[\\/]/).pop(), "log", folderOf(box.value) || workFolder());
+        if (p) box.value = p;
+      };
+    }
+    const writeLog = async () => {
+      if (!on.checked) return true;
+      try {
+        if (box) { if (!box.value.trim()) return true; await api("/api/log/save", { path: box.value.trim() }); toast(`Log saved: ${box.value.trim().split(/[\\/]/).pop()}`); }
+        else { const r = await api("/api/log/save", { filename: `${dataBase()} changes.log` }, { raw: true }); download(await r.blob(), `${dataBase()} changes.log`); }
+        return true;
+      } catch (e) { fail(e); return false; }
+    };
+    $("#kc-leave", m).onclick = async () => {
+      if (!(await writeLog())) return;
+      try { await api("/api/discard", {}); } catch (e) { /* closing anyway */ }
+      closeModal(); onLeave();
+    };
+    $("#kc-proj", m).onclick = async () => { if (!(await writeLog())) return; closeModal(); saveProject(false); };
+    $("#kc-data", m).onclick = async () => { if (!(await writeLog())) return; closeModal(); saveDataDialog(); };
+  }, null, "wide");
+}
+
 function guardUnsaved(next) {
   if (!S.ds || !hist().unsaved) return next();
-  const n = hist().n;
-  modal(dlg("Keep your changes?", `
-    <p>You changed the data (${plural(n, "change")}) and have not saved it. If you go on, the changes are lost.</p>
-    <p>Save the data as a new file, or save a project: a project keeps the changes as steps and makes them again when you open it.</p>`,
-  `<span class="left"><button class="btn btn-danger-text" id="uc-drop">Don't save</button></span>
-   <button class="btn" data-close>Cancel</button>
-   <button class="btn" id="uc-proj">Save project…</button>
-   <button class="btn btn-primary" id="uc-data">Save data as…</button>`),
-  (m) => {
-    $("#uc-drop", m).onclick = () => { closeModal(); next(); };
-    $("#uc-proj", m).onclick = () => { closeModal(); saveProject(false); };
-    $("#uc-data", m).onclick = () => { closeModal(); saveDataDialog(); };
-  });
+  keepChangesDialog("Keep your changes?", "Don't save data", next);
 }
 // asked by the window frame when it is about to close (desktop_app.py)
-window.qaConfirmClose = () => {
-  modal(dlg("Close QuantAnalyst?", `
-    <p>You changed the data (${plural(hist().n, "change")}) and have not saved it. Close anyway and lose the changes?</p>`,
-  `<span class="left"><button class="btn btn-danger-text" id="cc-close">Close without saving</button></span>
-   <button class="btn" data-close>Cancel</button>
-   <button class="btn" id="cc-proj">Save project…</button>
-   <button class="btn btn-primary" id="cc-data">Save data as…</button>`),
+window.qaConfirmClose = () => keepChangesDialog("Close QuantAnalyst?", "Close without saving data", () => window.pywebview.api.close_now());
+
+// changes from an earlier session that were never saved (the app was closed or stopped)
+function offerRecovery(res) {
+  const r = res && res.recovery;
+  if (!r) return;
+  const when = r.written ? r.written.replace("T", " ").slice(0, 16) : "";
+  modal(dlg("Bring back unsaved changes?", `
+    <p>Last time${when ? ` (${esc(when)})` : ""} you made <b>${plural(r.n, "change")}</b> to this file that ${r.n === 1 ? "was" : "were"} not saved:</p>
+    <pre class="rec-list">${r.cmds.map(esc).join("\n")}${r.n > r.cmds.length ? `\n… and ${r.n - r.cmds.length} more` : ""}</pre>
+    <p>Make them again now? You can still undo them one by one.</p>`,
+  `<span class="left"><button class="btn btn-danger-text" id="rc-drop">Discard them</button></span>
+   <button class="btn" data-close>Later</button><button class="btn btn-primary" id="rc-ok">Bring them back</button>`),
   (m) => {
-    $("#cc-close", m).onclick = () => window.pywebview.api.close_now();
-    $("#cc-proj", m).onclick = () => { closeModal(); saveProject(false); };
-    $("#cc-data", m).onclick = () => { closeModal(); saveDataDialog(); };
+    $("#rc-ok", m).onclick = async () => {
+      try {
+        const out = await api("/api/recovery", { action: "restore" });
+        closeModal(); afterEdit({ dataset: out.dataset }, true);
+        toast(`Brought back ${plural(r.n, "change")}.`);
+        (out.warnings || []).forEach((w) => toast(w, "notice"));
+      } catch (e) { fail(e); }
+    };
+    $("#rc-drop", m).onclick = async () => { try { await api("/api/recovery", { action: "discard" }); } catch (e) { /* nothing kept */ } closeModal(); };
   });
-};
+}
 
 // ---------------------------------------------------------------- commands, menus, keys
 function editCommands() {
@@ -711,7 +760,7 @@ async function saveLog() {
   const name = `${dataBase()} changes.log`;
   try {
     if (desktop()) {
-      const path = await window.pywebview.api.save_path(name, "log");
+      const path = await window.pywebview.api.save_path(name, "log", workFolder());
       if (!path) return;
       await api("/api/log/save", { path });
       toast(`Saved ${path.split(/[\\/]/).pop()}.`);
@@ -762,7 +811,7 @@ async function writeData(opts, path) {
   const suggested = `${dataBase()}${hist().n ? "_edited" : ""}${ext}`;
   try {
     if (desktop()) {
-      path = path || await window.pywebview.api.save_path(suggested, opts.format);
+      path = path || await window.pywebview.api.save_path(suggested, opts.format, workFolder());
       if (!path) return;
       showSaving(true);
       const r = await api("/api/data/save", { ...opts, path });
