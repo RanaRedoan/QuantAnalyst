@@ -336,18 +336,13 @@ class Dataset:
             raise DataError("Each option of a multiple-response question needs exactly two values, "
                             "ticked or not, such as 1/0 or Yes/No. Not like that: "
                             + ", ".join(f"“{b}”" for b in bad[:5]) + ("…" if len(bad) > 5 else "") + ".")
+        names = option_stems(members)
         if not stem:  # q8_5_1, q8_5_2 … -> q8_5: names the set and finds the question's label
-            common = members[0]
-            for m in members[1:]:
-                while not m.startswith(common):
-                    common = common[:-1]
-            stem = common.rstrip("_.-")
-            if len(stem) < 2:
-                stem = ""
+            stem = next((n for n in names if n in self.variables and n not in members), names[0] if names else "")
         if parent and parent not in self.variables:
             raise DataError(f"There is no variable called “{parent}”.")
-        if not parent and stem in self.variables:
-            parent = stem
+        if not parent:
+            parent = next((n for n in [stem, *names] if n in self.variables and n not in members), "")
         if parent in members:
             parent = ""
         if not title:
@@ -853,6 +848,36 @@ def counted_value(s: pd.Series, labels: dict):
     if len(vals) == 1 and texts.isdisjoint(NO_WORDS):
         return "__any__"  # e.g. the option's text when chosen, blank when not
     return None
+
+
+def option_stems(members: list[str]) -> list[str]:
+    """Names the question of these options may have, best guess first.
+
+    The part of the names that changes from option to option is the option's code; take it out
+    and the rest names the question: q8_5_1, q8_5_2 … -> q8_5. In a repeated group the options
+    also carry the repeat's number after the code: S1_q18_1_1 … S1_q18_13_1 are the options of
+    S1_q18_1 (repeat 1), so that comes first, then the plain common start (S1_q18)."""
+    out: list[str] = []
+    if len(members) < 2:
+        return out
+    parts = [re.split(r"([_.\-])", m) for m in members]  # tokens with their separators kept
+    if len({len(p) for p in parts}) == 1 and len(parts[0]) >= 3:
+        differ = [i for i in range(0, len(parts[0]), 2) if len({p[i] for p in parts}) > 1]
+        seps_same = all(len({p[i] for p in parts}) == 1 for i in range(1, len(parts[0]), 2))
+        if len(differ) == 1 and seps_same:
+            i, toks = differ[0], parts[0]
+            rest = toks[:i - 1] + toks[i + 1:] if i else toks[2:]
+            name = "".join(rest).strip("_.-")
+            if len(name) >= 2:
+                out.append(name)
+    common = members[0]
+    for m in members[1:]:
+        while not m.startswith(common):
+            common = common[:-1]
+    stem = common.rstrip("_.-")
+    if len(stem) >= 2 and stem not in out:
+        out.append(stem)
+    return out
 
 
 def detect_mr_groups(ds: "Dataset") -> list[tuple[list[str], str]]:

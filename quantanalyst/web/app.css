@@ -740,3 +740,5 @@ body.busy { cursor: progress; }
 .path-row { display: flex; gap: 6px; margin: 6px 0 2px 20px; }
 .path-row .input { flex: 1; }
 .rec-list { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: var(--radius-sm); padding: 6px 9px; margin: 6px 0 10px; font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: var(--fs-s); white-space: pre-wrap; max-height: 160px; overflow: auto; color: var(--ink); }
+.modal .field > .select { max-width: 100%; }
+#mr-parent { width: 100%; }

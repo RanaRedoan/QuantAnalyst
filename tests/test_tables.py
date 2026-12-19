@@ -366,6 +366,34 @@ def test_question_of_a_multiple_response_set_comes_from_its_own_variable(tmp_pat
     assert sorted(s["parent"] for s in again.mr_sets.values()) == ["C12", "C12", "sex"]
 
 
+def test_options_inside_a_repeated_group_find_their_question():
+    # a repeat group saves options as <question>_<option>_<repeat>: S1_q18_1_1 … S1_q18_13_1 belong
+    # to S1_q18_1 (the question in repeat 1), with S1_q18_other_1 as its "other, specify" text
+    from quantanalyst.data import option_stems
+
+    rng = np.random.default_rng(1)
+    cols = {}
+    for rep in (1, 2):
+        cols[f"S1_q18_{rep}"] = ["1 2"] * 8
+        for opt in range(1, 14):
+            cols[f"S1_q18_{opt}_{rep}"] = rng.integers(0, 2, 8)
+        cols[f"S1_q18_other_{rep}"] = [""] * 8
+    labels = {"S1_q18_1": "S1_q18. Main reason (first child)?", "S1_q18_2": "S1_q18. Main reason (second child)?"}
+    ds = Dataset(pd.DataFrame(cols), "t", variable_labels=labels)
+    first = [f"S1_q18_{o}_1" for o in range(1, 14)]
+    second = [f"S1_q18_{o}_2" for o in range(1, 14)]
+    assert option_stems(first) == ["S1_q18_1", "S1_q18"]
+    a, b = ds.add_mr_set(first), ds.add_mr_set(second)
+    assert (a, b) == ("$S1_q18_1", "$S1_q18_2")
+    assert ds.mr_sets[a]["parent"] == "S1_q18_1" and ds.mr_sets[a]["title"] == labels["S1_q18_1"]
+    assert ds.mr_sets[b]["parent"] == "S1_q18_2" and ds.mr_sets[b]["title"] == labels["S1_q18_2"]
+    # the usual names still work the same way
+    assert option_stems(["C12_1", "C12_2", "C12_98"]) == ["C12"]
+    assert option_stems(["q8_5_1", "q8_5_2"]) == ["q8_5"]
+    assert option_stems(["q5a", "q5b"]) == ["q5"]
+    assert option_stems(["x1", "y2"]) == []
+
+
 def test_empty_text_answers_are_missing_not_a_chosen_option():
     # Stata saves an unanswered "Other, specify" as "": it must not look like an option everyone chose
     df = pd.DataFrame({"b2_oth": pd.Series([""] * 9 + ["Mobile bank"], dtype="str"),
