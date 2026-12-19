@@ -1,6 +1,6 @@
 # QuantAnalyst
 
-A Windows app that makes survey and spreadsheet analysis easy for everyone. Open a data file, click the questions you care about, and get clean frequency tables and crosstabs, the right statistical test for each table, and a plain-English explanation of what the numbers show. Export everything to a formatted Excel workbook. It works fully offline: your data never leaves your computer.
+A Windows app that makes data analysis easy for everyone, for any dataset: surveys, monitoring data, administrative records, spreadsheets. Open a data file, click the variables you care about, and get clean frequency tables and crosstabs, the right statistical test for each table, and a plain-English explanation of what the numbers show. Export everything to a formatted Excel workbook. It works fully offline: your data never leaves your computer.
 
 ![QuantAnalyst showing a nested crosstab with its chart, explanation and a chi-square test](docs/screenshot.png)
 
@@ -22,11 +22,11 @@ A Windows app that makes survey and spreadsheet analysis easy for everyone. Open
 - **Suggested statistical tests**, picked from the kind of variables: chi-square (or Fisher's exact test for small 2×2 tables), t-test, ANOVA, Mann-Whitney, Kruskal-Wallis, correlation, and a goodness-of-fit test. Each comes with its effect size. Multiple-response questions get Cochran's Q, a chi-square test for each option by group (Holm-adjusted, with the options that differ marked * in the table) and a comparison of how many answers people chose.
 - **Regression without the jargon** (Statistics › Regression): pick an outcome and the variables that may explain it. A number gets a linear regression, a yes/no answer (or one answer against the rest) a logistic regression with odds ratios, and a multiple-response question a model of how many answers were chosen. Categories are compared with a reference group, and the result comes with 95% confidence intervals, model fit, cautions and a plain-English reading. It exports to Excel like any table.
 - **Plain-language explanations** under every table and test, for example "Owns a smartphone and Area of residence are related: the differences you see in the table are unlikely to be due to chance alone."
-- **Survey weights**: pick a weight variable and all tables are weighted.
+- **Weights**: pick a weight variable and all tables are weighted.
 - **Excel export** with one sheet per table (and a linked contents sheet) or all tables on one sheet. For each table choose the table, its chart (a native, editable Excel chart with no border) or both; explanations and test results have their own "Include in export" box.
 - **Projects (.qap)**: save your work and open it later to carry on from the same place: the data file, tables, tests, multiple-response sets, weight and settings. Double-click a .qap file to open it.
 - **Updates itself**: shows when a new version is out and installs it in one click.
-- **A built-in sample survey**, so new users can try every feature straight away.
+- **Built-in sample data**, so new users can try every feature straight away.
 
 ## Privacy
 

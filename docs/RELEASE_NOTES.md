@@ -1,8 +1,8 @@
 ## QuantAnalyst 1.7.5
 
-- QuantAnalyst now opens straight into the main window, empty until you open a file
-- The Open data button is highlighted so it is clear where to start
-- The old welcome page with its three guide cards is gone
+- Opens straight into the main window; the Open data button shows where to start
+- The old welcome page with its guide cards is gone
+- Wording now fits any dataset, not only surveys
 
 Download `QuantAnalyst-Setup-1.7.5.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
 

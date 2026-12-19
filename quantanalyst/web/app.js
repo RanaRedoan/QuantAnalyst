@@ -152,7 +152,7 @@ function menus() {
     { label: "File", items: [
       { label: "Open data or project…", key: "Ctrl+O", cmd: "open" },
       { label: "Open project…", cmd: "open-project" },
-      { label: "Open sample survey", cmd: "sample" },
+      { label: "Open sample data", cmd: "sample" },
       "-",
       { label: "Save project", key: "Ctrl+S", cmd: "save", off: !has },
       { label: "Save project as…", key: "Ctrl+Shift+S", cmd: "save-as", off: !has },
@@ -574,7 +574,7 @@ function download(blob, name) {
 }
 
 async function loadSample() {
-  showBusy("Opening the sample survey…");
+  showBusy("Opening the sample data…");
   S.projectPath = "";
   try { setDataset((await api("/api/sample", {})).dataset, true); } catch (e) { fail(e); render(); }
 }
@@ -691,7 +691,7 @@ function renderWelcome() {
         <button class="btn btn-primary btn-lg" id="welcome-open">Open data…<kbd>Ctrl+O</kbd></button>
         <button class="btn btn-lg" id="welcome-project">Open project</button>
       </div>
-      <div class="start-foot"><div>${fmts.map(esc).join(" · ")}</div><button class="link" id="try-sample">Try the sample survey</button></div>
+      <div class="start-foot"><div>${fmts.map(esc).join(" · ")}</div><button class="link" id="try-sample">Try it with sample data</button></div>
     </div></div>
   </div>`;
   $("#welcome-open").onclick = () => openFile("any");
@@ -706,7 +706,7 @@ function renderWelcome() {
 function renderWeight() {
   const nums = S.ds.variables.filter((v) => v.kind === "numeric");
   $("#weight-box").innerHTML = `
-    <span title="Survey weights make some answers count more than others. Leave this as “No weight” if you are not sure.">Weight</span>
+    <span title="A weight makes some rows count more than others. Leave this as “No weight” if you are not sure.">Weight</span>
     <select class="select" id="weight-sel">
       <option value="">No weight</option>
       ${nums.map((v) => `<option value="${esc(v.name)}" ${S.ds.weight === v.name ? "selected" : ""}>${esc(v.name)}${v.label ? " · " + esc(v.label) : ""}</option>`).join("")}
@@ -2355,7 +2355,7 @@ function aboutDialog() {
   modal(dlg("About QuantAnalyst", `
     <div style="display:flex;gap:14px;align-items:flex-start">
       <span class="about-logo">${ICON.logo}</span>
-      <div><p style="margin:0 0 6px;color:var(--ink)"><b>QuantAnalyst ${esc(S.info?.version || "")}</b><br>Easy analysis of survey and spreadsheet data. Works offline; your data stays on this computer.</p>
+      <div><p style="margin:0 0 6px;color:var(--ink)"><b>QuantAnalyst ${esc(S.info?.version || "")}</b><br>Easy analysis of any data file: spreadsheets, Stata, SPSS and more. Works offline; your data stays on this computer.</p>
         <p style="margin:0">Developed by Rana Redoan<br><button class="link" id="ab-mail">redoanhossain630@gmail.com</button> · <button class="link" id="ab-gh">GitHub</button><br>Free and open source (MIT licence).</p></div>
     </div>`, `<button class="btn btn-primary" data-close>Close</button>`),
   (m) => { $("#ab-mail", m).onclick = contact; $("#ab-gh", m).onclick = () => openUrl("https://github.com/RanaRedoan/QuantAnalyst"); });
