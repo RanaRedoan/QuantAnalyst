@@ -167,3 +167,23 @@ def test_regression_endpoints():
     assert bad.status_code == 400 and "explain" in bad.json["error"]
     r = c.post("/api/export", json={"tables": [res]})
     assert r.status_code == 200 and r.data[:2] == b"PK"
+
+
+def test_update_check_retries_and_falls_back(monkeypatch):
+    from quantanalyst import updater
+
+    def down():
+        raise OSError("rate limited")
+
+    monkeypatch.setattr(updater, "_fetch_latest", down)
+    monkeypatch.setattr(updater, "_fetch_tag_from_page", lambda: "v99.0.0")
+    updater.forget()
+    r = updater.check()
+    assert r["update"] and r["version"] == "99.0.0" and not r["can_install"]
+    # a failed check is tried again soon, not kept until the app restarts
+    monkeypatch.setattr(updater, "_fetch_tag_from_page", lambda: (_ for _ in ()).throw(OSError("offline")))
+    monkeypatch.setattr(updater, "RECHECK_FAILED", 0)
+    assert updater.check()["update"]  # what was known stays shown
+    updater.forget()
+    assert not updater.check()["update"]
+    updater.forget()

@@ -145,6 +145,8 @@ async function start() {
   render();
   if (S.info?.startup_project) openProjectPath(S.info.startup_project);
   setTimeout(() => checkUpdate(false), 1200);
+  // the app often stays open all day: look again every 30 minutes (the engine asks GitHub at most hourly)
+  setInterval(() => { if (!UPDATE || !UPDATE.update) checkUpdate(false, true); }, 30 * 60 * 1000);
 }
 
 // ---------------------------------------------------------------- menu bar
@@ -307,7 +309,7 @@ function run(cmd) {
 
 // ---------------------------------------------------------------- updates
 let UPDATE = null;
-async function checkUpdate(force) {
+async function checkUpdate(force, quiet) {
   try {
     UPDATE = await api("/api/update/check" + (force ? "?force=1" : ""));
   } catch (e) { if (force) fail(e); return; }
@@ -317,7 +319,8 @@ async function checkUpdate(force) {
     btn.onclick = updateDialog;
   }
   if (UPDATE.update) $("#status-update span").textContent = `Update available: ${UPDATE.version}`;
-  if (UPDATE.update && !document.querySelector(".modal")) updateDialog();
+  if (UPDATE.update && !quiet && !document.querySelector(".modal")) updateDialog();
+  else if (UPDATE.update && quiet) toast(`QuantAnalyst ${UPDATE.version} is available.`, "notice", { label: "See what's new", run: updateDialog });
   else if (force && !UPDATE.update) toast(`You have the latest version (${UPDATE.current}).`);
 }
 

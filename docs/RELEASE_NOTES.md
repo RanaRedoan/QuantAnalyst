@@ -1,3 +1,10 @@
+## QuantAnalyst 1.8.2
+
+- The update check tries again when it fails (offline, GitHub busy) instead of waiting for a restart
+- While the app stays open, it looks for a new version every 30 minutes
+
+Download `QuantAnalyst-Setup-1.8.2.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.8.1
 
 - Unsaved changes are kept safe on this computer; reopening the file offers to bring them back
