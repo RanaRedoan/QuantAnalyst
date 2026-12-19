@@ -1,3 +1,11 @@
+## QuantAnalyst 1.7.5
+
+- Opens straight into the main window; the Open data button shows where to start
+- The old welcome page with its guide cards is gone
+- Wording now fits any dataset, not only surveys
+
+Download `QuantAnalyst-Setup-1.7.5.exe` below, or click *Update now* inside QuantAnalyst. Windows may warn that the app is from an unknown publisher: click *More info*, then *Run anyway*.
+
 ## QuantAnalyst 1.7.4
 
 - Codebook: the question is no longer shown twice for Excel and CSV files

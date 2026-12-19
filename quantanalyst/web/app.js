@@ -152,7 +152,7 @@ function menus() {
     { label: "File", items: [
       { label: "Open data or project…", key: "Ctrl+O", cmd: "open" },
       { label: "Open project…", cmd: "open-project" },
-      { label: "Open sample survey", cmd: "sample" },
+      { label: "Open sample data", cmd: "sample" },
       "-",
       { label: "Save project", key: "Ctrl+S", cmd: "save", off: !has },
       { label: "Save project as…", key: "Ctrl+Shift+S", cmd: "save-as", off: !has },
@@ -574,7 +574,7 @@ function download(blob, name) {
 }
 
 async function loadSample() {
-  showBusy("Opening the sample survey…");
+  showBusy("Opening the sample data…");
   S.projectPath = "";
   try { setDataset((await api("/api/sample", {})).dataset, true); } catch (e) { fail(e); render(); }
 }
@@ -639,15 +639,16 @@ function renderFileInfo() {
 function render() {
   const has = !!S.ds;
   renderFileInfo();
-  $("#open-label").textContent = "Open";
+  $("#open-label").textContent = has ? "Open" : "Open data";
+  $("#toolbar [data-cmd=open]").classList.toggle("tb-hl", !has);
   document.querySelectorAll("#toolbar [data-needs]").forEach((b) => {
     b.disabled = b.dataset.needs === "ds" ? !has : !S.results.some((t) => t.kind !== "error" && flagsOf(t).table);
   });
   document.querySelectorAll("#toolbar [data-cmd=view-data]").forEach((b) => b.classList.toggle("on", has && S.view === "data"));
   document.querySelectorAll("#toolbar [data-cmd=view-analyze]").forEach((b) => b.classList.toggle("on", has && S.view === "analyze"));
   document.querySelectorAll("#toolbar [data-cmd=charts]").forEach((b) => { b.classList.toggle("on", PREFS.charts); b.title = PREFS.charts ? "Close all charts" : "Open all charts"; });
-  $("#sidebar").hidden = !has || !S.panes.sidebar;
-  $("#rs-sidebar").hidden = !has || !S.panes.sidebar;
+  $("#sidebar").hidden = !S.panes.sidebar;
+  $("#rs-sidebar").hidden = !S.panes.sidebar;
   $("#weight-box").hidden = !has;
   if (!has) { $("#drawer").hidden = true; $("#rs-drawer").hidden = true; return renderWelcome(); }
   renderWeight();
@@ -656,30 +657,46 @@ function render() {
   renderDrawer();
 }
 
+// No data yet: the normal window, empty, with opening a file as the one thing to do
 function renderWelcome() {
-  const fmts = S.info ? Object.entries(S.info.formats) : [];
+  const fmts = S.info ? Object.keys(S.info.formats) : [];
+  const sb = $("#sidebar");
+  delete sb.dataset.ready;
+  sb.classList.remove("no-labels");
+  sb.innerHTML = `
+    <div class="pane-title">Variables <span class="count">(0)</span></div>
+    <div class="side-tools"><div class="search">${ICON.search}<input placeholder="Filter by name or label" disabled></div></div>
+    <div class="vhead is-empty"><input type="checkbox" disabled><span></span><span class="vh-name">Name</span><span class="vh-label">Label</span><span></span></div>
+    <div class="var-list"><div class="var-empty">No dataset open.<br>Variables will be listed here.</div></div>`;
   $("#main").innerHTML = `
-  <div class="welcome"><div class="welcome-inner">
-    <h1>Make sense of your data in a few clicks</h1>
-    <p class="lead">Open a survey or spreadsheet, pick the questions you care about, and get clear tables, charts, the right statistical tests and plain-English explanations. Everything stays on this computer.</p>
-    <div class="dropzone" id="dropzone">
+  <div class="analyze empty-start">
+    <section class="builder" aria-hidden="true">
+      <div class="zones">
+        <div class="zone"><div class="zone-head"><b>Rows</b><span class="help">one table for each</span></div>
+          <div class="chips"><div class="zone-empty">Open a data file, then click variables in the list to make tables.</div></div></div>
+        <div class="zone"><div class="zone-head"><b>Columns</b><span class="help">split the tables by</span></div>
+          <div class="chips"><div class="zone-empty">Optional.</div></div></div>
+      </div>
+      <div class="options">
+        <span class="opt">Show <span class="segmented"><button class="on" disabled>N and %</button><button disabled>N</button><button disabled>%</button></span></span>
+        <span class="spacer"></span>
+        <button class="btn btn-primary" disabled>${ICON.excel}<span>Export to Excel</span></button>
+      </div>
+    </section>
+    <div class="start-wrap"><div class="start-card" id="dropzone">
       <div class="big-icon">${ICON.upload}</div>
-      <h2>Drop your data file here</h2>
-      <p>or choose it from your computer. A saved project (.qap) opens where you left off.</p>
-      <button class="btn btn-primary btn-lg" id="welcome-open">Choose a file</button>
-      <div class="formats">${fmts.map(([k, v]) => `<span class="chip-fmt" title="${esc(v.join(", "))}">${esc(k)}</span>`).join("")}<span class="chip-fmt" title=".qap">QuantAnalyst project</span></div>
-    </div>
-    <div class="or-sample">New here? <button class="link" id="try-sample">Try it with a sample survey</button></div>
-    <div class="steps">
-      <div class="step"><b><span class="n">1</span>Open your data</b><span>Excel, CSV, Stata, SPSS and more. Labels like 1 = Male are read for you.</span></div>
-      <div class="step"><b><span class="n">2</span>Pick questions</b><span>Click a question for its table. Tick several to cross them or combine a select-all question.</span></div>
-      <div class="step"><b><span class="n">3</span>Read and export</b><span>Each table has a chart, a suggested test and a plain explanation. Export to Excel.</span></div>
-    </div>
-    <div class="version-line">Version ${esc(S.info?.version || "")} · <button class="link" id="check-updates">Check for updates</button></div>
-  </div></div>`;
+      <h2>Open a data file to start</h2>
+      <p>Or drop it anywhere in this window.</p>
+      <div class="start-actions">
+        <button class="btn btn-primary btn-lg" id="welcome-open">Open data…<kbd>Ctrl+O</kbd></button>
+        <button class="btn btn-lg" id="welcome-project">Open project</button>
+      </div>
+      <div class="start-foot"><div>${fmts.map(esc).join(" · ")}</div><button class="link" id="try-sample">Try it with sample data</button></div>
+    </div></div>
+  </div>`;
   $("#welcome-open").onclick = () => openFile("any");
+  $("#welcome-project").onclick = () => openFile("project");
   $("#try-sample").onclick = loadSample;
-  $("#check-updates").onclick = () => checkUpdate(true);
   const dz = $("#dropzone");
   dz.ondragover = () => dz.classList.add("over");
   dz.ondragleave = () => dz.classList.remove("over");
@@ -689,7 +706,7 @@ function renderWelcome() {
 function renderWeight() {
   const nums = S.ds.variables.filter((v) => v.kind === "numeric");
   $("#weight-box").innerHTML = `
-    <span title="Survey weights make some answers count more than others. Leave this as “No weight” if you are not sure.">Weight</span>
+    <span title="A weight makes some rows count more than others. Leave this as “No weight” if you are not sure.">Weight</span>
     <select class="select" id="weight-sel">
       <option value="">No weight</option>
       ${nums.map((v) => `<option value="${esc(v.name)}" ${S.ds.weight === v.name ? "selected" : ""}>${esc(v.name)}${v.label ? " · " + esc(v.label) : ""}</option>`).join("")}
@@ -2338,7 +2355,7 @@ function aboutDialog() {
   modal(dlg("About QuantAnalyst", `
     <div style="display:flex;gap:14px;align-items:flex-start">
       <span class="about-logo">${ICON.logo}</span>
-      <div><p style="margin:0 0 6px;color:var(--ink)"><b>QuantAnalyst ${esc(S.info?.version || "")}</b><br>Easy analysis of survey and spreadsheet data. Works offline; your data stays on this computer.</p>
+      <div><p style="margin:0 0 6px;color:var(--ink)"><b>QuantAnalyst ${esc(S.info?.version || "")}</b><br>Easy analysis of any data file: spreadsheets, Stata, SPSS and more. Works offline; your data stays on this computer.</p>
         <p style="margin:0">Developed by Rana Redoan<br><button class="link" id="ab-mail">redoanhossain630@gmail.com</button> · <button class="link" id="ab-gh">GitHub</button><br>Free and open source (MIT licence).</p></div>
     </div>`, `<button class="btn btn-primary" data-close>Close</button>`),
   (m) => { $("#ab-mail", m).onclick = contact; $("#ab-gh", m).onclick = () => openUrl("https://github.com/RanaRedoan/QuantAnalyst"); });
